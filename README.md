@@ -81,6 +81,9 @@ systems:
 | `ctl` | 统一控制入口：状态/队列/执行/干预（详见下方批量队列） |
 | `watch` | 常驻执行器：消费 queue.json 自动启动/重跑；或监督单个 run 目录 |
 
+步骤定位支持三种写法：步骤键（`08_em`）、步骤名（`em` = 同名第一个）、
+`名称#N`（`em#2` = 同名第 N 个）；`status/report` 输出中步骤以键显示。
+
 示例：`mdkit bench -w workflow.yaml -s systems.yaml --work-dir-base ./bench --suite bench.yaml`。
 `bench.yaml` 中每个测试定义 `name`、`slots`（mdrun 额外参数串，如
 `"-ntomp 32 -gpu_id 1 -pinoffset 64"`）与 `systems`；同一 systems.yaml 可复用于不同工作流，
@@ -107,9 +110,10 @@ mdkit ctl exec stop -q ./batch/queue.json
 ```
 
 `queue.json` 由 `ctl init` 生成在 `--work-dir-base/`，运行期由 `ctl` 与 `watch`
-（`.mdkit.queue.lock` 互斥）原子读写，不要手改。watch 默认 3 分钟轮询一次状态、
-30 分钟修复等待（`--interval`/`--repair-timeout` 可调，单位分钟）；退出码
-0=全部完成、2=修复超时/失败、130=人工停止。
+（`.mdkit.queue.lock` 互斥）原子读写，不要手改。watch 空闲时按 `--interval`
+轮询（默认 3 分钟），有任务在跑时轮询粒度自动缩短到 ≤5s，`ctl exec stop` 后
+约 2 秒内收尾退出；`--repair-timeout` 为修复等待（默认 30 分钟，可调，单位分钟）；
+退出码 0=全部完成、2=修复超时/失败、130=人工停止。
 
 ## 并行运行实操步骤（逐步）
 
@@ -156,8 +160,8 @@ mdkit ctl exec stop -q ./batch/queue.json
 
 7. **收尾**：
    ```bash
-   mdkit ctl exec stop -q ./batch/queue.json   # 首次：停止接收新任务，等在跑任务结束后退出（130）
-   mdkit ctl exec stop -q ./batch/queue.json   # 再次：强制终止在跑任务（含 gmx 子进程）后退出（130）
+   mdkit ctl exec stop -q ./batch/queue.json   # 首次：停止接收新任务，等在跑任务结束（约 2s 内收尾，130）
+   mdkit ctl exec stop -q ./batch/queue.json   # 再次：强制终止在跑任务（含 gmx 子进程），约 2s 内退出（130）
    mdkit report ./batch/<体系名>               # 失败体系的错误与 stderr 尾部
    ```
 
@@ -168,7 +172,9 @@ mdkit ctl exec stop -q ./batch/queue.json
 
 - 输入不可变：步骤不修改输入，需改动时复制到自身目录；输出只落在自身步骤目录
 - 事务化：每步在 `.stage` 临时区执行，成功后原子提交到步骤目录；失败保留 `.stage` 供调试
-- 签名溯源：步骤名 + 版本 + 参数哈希（含 mdp 覆盖）+ mdp 模板内容哈希 + 输入文件哈希；配置、模板或输入变化自动使下游失效重算（注意：此改动会使升级前已完成的运行首次重跑时重算一次）
+- 步骤状态按“出现键”记录：同名步骤多次出现（如 `08_em`、`09_em`）时，每个出现有独立状态与签名，互不覆盖；旧版按步骤名存储的 run_status 会在下次运行时自动迁移（同名第一次出现继承旧状态）
+- 签名溯源：步骤出现键 + 版本 + 参数哈希（含 mdp 覆盖）+ mdp 模板内容哈希 + 输入文件哈希；配置、模板或输入变化自动使下游失效重算（注意：此改动会使升级前已完成的运行首次重跑时重算一次）
+- 同名步骤链式：声明 `chain_inputs`（如 `{"em_gro": "ions_gro"}`）后，同名步骤后续出现自动接续上一次的输出（em/nvt/npt/md 已内置），保证 steep→cg→… 阶梯真正串起来
 
 ## 提示词模板（交给 AI/agent）
 
@@ -190,14 +196,14 @@ mdkit ctl exec stop -q ./batch/queue.json
 - 复合物 PDB / 配体 PDB 含多个 MODEL：直接报错，需拆分为单 MODEL 文件
 - 复合物同名配体（如两个 UNK）：`split_complex` 按 resid 顺序取出并加 resid 后缀（`UNK_501.pdb`）；配置数量与 PDB 残基数不一致时报错并列出全部 resid
 - acpype 输出与配置名不一致：报错会列出 `*.acpype` 目录中实际的 `<名>_GMX.itp`，真实“配体名”= 去掉 `_GMX` 的基名，需与配置名一致（拆分步骤已自动把 mol2 内 MOLECULE 名规范化为 `gmx_name`）
-- EM 不收敛或 NVT 报 LINCS 错误（常见原因：输入结构硬冲突、原子间距过小）：检查并修正配体姿态或结构
+- EM 不收敛或 NVT 报 LINCS 错误（常见原因：输入结构硬冲突、原子间距过小）：检查并修正配体姿态或结构；EM 多次出现时按 steep→cg→… 链式接续上一次结果，cg 从已收敛的结构起步
 - `manual_check`：暂停等待，`skip --reason` 放行
 
 拆分步骤（`split_complex`/`split_ligand`/`pymol_split_ligand`）只应出现在配体工作流中；纯蛋白体系不应包含拆分步骤（会明确报错）。
 
 ## 开发新步骤
 
-`mdkit new-step <name> [--dir DIR]` 生成脚手架。步骤需实现 `inputs/outputs/param_schema/run(ctx)`，gmx 必须走 `ctx.run_gmx()`，失败抛 `StepError`。详见 `gromacs/CODEX.md`。
+`mdkit new-step <name> [--dir DIR]` 生成脚手架。步骤需实现 `inputs/outputs/param_schema/run(ctx)`，gmx 必须走 `ctx.run_gmx()`，失败抛 `StepError`。若步骤需要多次出现（如 em 的 steep→cg 阶梯），声明 `chain_inputs = {"<本步骤输出逻辑名>": "<首次出现的默认输入逻辑名>"}`，并在 `run(ctx)`/`build_commands` 里用 `ctx.chain_input(own, fresh)` 取结构输入，后续出现会自动接续上一次输出。详见 `gromacs/CODEX.md`。
 
 ## 旧脚本
 

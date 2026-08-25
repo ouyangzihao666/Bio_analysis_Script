@@ -127,6 +127,22 @@ class Watch:
             obj["ts"] = time.strftime("%Y-%m-%d %H:%M:%S")
             print(json.dumps(obj, ensure_ascii=False, sort_keys=True))
 
+    def _sleep(self, seconds: float) -> None:
+        """分片睡眠：收到信号后尽快返回，避免长轮询间隔阻塞 stop。
+
+        Python 3.5+ 的 ``time.sleep`` 被信号中断后会继续睡满剩余时间
+        （PEP 475），因此不能一次睡满整个 interval，否则 ctl exec stop
+        要等到下一个轮询周期才会生效。
+        """
+        deadline = time.time() + seconds
+        while True:
+            if self._interrupted:
+                return
+            remaining = deadline - time.time()
+            if remaining <= 0:
+                return
+            time.sleep(min(2.0, remaining))
+
     # -- items ---------------------------------------------------------
     def _items(self, data: dict) -> List[dict]:
         if not self.single_mode:
@@ -371,15 +387,15 @@ class Watch:
         except Exception:
             return resume
         entry = (rs.get("systems") or {}).get(item["name"], {})
-        for step_name in SIM_STEPS:
-            spec = self.workflow.step_by_name(step_name)
-            if spec is None:
+        steps = entry.get("steps", {})
+        for spec in self.workflow.steps:
+            if spec.name not in SIM_STEPS:
                 continue
-            st = entry.get("steps", {}).get(step_name, {})
+            st = steps.get(spec.key) or steps.get(spec.name, {})
             if st.get("status") not in ("interrupted", "failed"):
                 continue
             step_dir = step_dir_for(self.workflow, item["run_dir"], item["name"], spec)
-            deffnm = "%s_%s" % (item["name"], step_name)
+            deffnm = "%s_%s" % (item["name"], spec.name)
             cpt = os.path.join(step_dir, self.workflow.stage_name, deffnm + ".cpt")
             if not os.path.isfile(cpt):
                 continue
@@ -387,7 +403,7 @@ class Watch:
             os.makedirs(res_dir, exist_ok=True)
             dst = os.path.join(res_dir, deffnm + ".cpt")
             shutil.copy2(cpt, dst)
-            resume[step_name] = {"continue_cpt": dst}
+            resume[spec.name] = {"continue_cpt": dst}
         return resume
 
     def _handle_exit(self, item: dict, rc: int) -> None:
@@ -447,12 +463,16 @@ class Watch:
             (" max_wait=%.0fs" % self.max_wait) if self.max_wait else "",
         )
         while True:
-            if self.queue is None:
-                self._poll_items(self._items(None), None)
-            else:
-                self.queue.locked(
-                    lambda d: self._poll_items(self._items(d), d), timeout=5.0
-                )
+            try:
+                if self.queue is None:
+                    self._poll_items(self._items(None), None)
+                else:
+                    self.queue.locked(
+                        lambda d: self._poll_items(self._items(d), d), timeout=5.0
+                    )
+            except Exception as exc:
+                # 单次轮询失败（如队列锁竞争超时）不应让 watch 退出
+                self._log("轮询异常，稍后重试: %s", exc)
             code = self._check_exit(start)
             if code is not None:
                 self._shutdown()
@@ -473,11 +493,18 @@ class Watch:
                     self._empty_logged = True
             elif self._empty_logged:
                 self._empty_logged = False
-            # 停止流程中缩短轮询粒度：强制终止的子进程退出后能尽快收尾退出
+            # time.sleep 在 Python>=3.5 被信号打断后会继续睡满（PEP 475），
+            # 必须用分片睡眠保证 stop/Ctrl+C 能及时醒来。
             if self._interrupted or self._stop_requested:
-                time.sleep(min(self.interval, 2.0))
+                # 停止流程中缩短轮询粒度：子进程退出后能尽快收尾退出。
+                # 消费信号标志，避免等待子进程期间忙轮询。
+                self._interrupted = False
+                self._sleep(min(self.interval, 2.0))
+            elif self.spawned:
+                # 有运行中任务时缩短轮询粒度，子进程退出/失败后及时收尾
+                self._sleep(min(self.interval, 5.0))
             else:
-                time.sleep(self.interval)
+                self._sleep(self.interval)
 
     def _poll_items(self, items: List[dict], data) -> None:
         # 1. intervention on running systems -> graceful SIGTERM

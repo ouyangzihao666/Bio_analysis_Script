@@ -18,7 +18,7 @@ from mdkit.exceptions import (
     StepError,
 )
 from mdkit.gmx import CommandRunner
-from mdkit.monitor import RunLock, RunState, load_or_init_status
+from mdkit.monitor import RunLock, RunState, load_or_init_status, new_step_state
 from mdkit.registry import FileRegistry, conventions_with_dirs
 from mdkit.signature import sha256_file, step_signature
 from mdkit.steps import load_steps
@@ -62,8 +62,9 @@ class Runner:
                     "工作流包含未知步骤: %s（可用: %s）"
                     % (spec.name, ", ".join(sorted(self.steps)))
                 )
-        if self.from_step and self.workflow.step_by_name(self.from_step) is None:
-            raise ConfigError("--from 指定的步骤不存在: %s" % self.from_step)
+        if self.from_step:
+            # 支持 步骤键(08_em) / 名称(em) / 名称#N(em#2)
+            self.workflow.resolve_spec(self.from_step)
         for system in self.systems_cfg.systems:
             for key in system.overrides:
                 if self.workflow.step_by_name(key) is None:
@@ -135,7 +136,7 @@ class Runner:
                 )
         sys_entry = data["systems"].get(system.name, {})
         for spec in self.workflow.steps:
-            st = sys_entry.get("steps", {}).get(spec.name, {})
+            st = _step_state(sys_entry, spec)
             for logical, rec in (st.get("outputs") or {}).items():
                 if os.path.exists(rec.get("path", "")):
                     registry.set(logical, rec["path"], producer=spec.name)
@@ -182,7 +183,7 @@ class Runner:
         lock.acquire(timeout=0.0)
         state = RunState(self.work_dir)
         self.state = state
-        step_names = self.workflow.step_names()
+        step_ids = [(s.key, s.name) for s in self.workflow.steps]
         try:
             data = load_or_init_status(
                 self.work_dir,
@@ -190,7 +191,7 @@ class Runner:
                 self.workflow.path,
                 self.systems_cfg.path,
                 self.systems_cfg.systems,
-                step_names,
+                step_ids,
             )
             self._mark_stale(data)
             selected = self._selected_systems()
@@ -229,7 +230,6 @@ class Runner:
         return result
 
     def _mark_stale(self, data) -> None:
-        step_names = self.workflow.step_names()
         for system in self.systems_cfg.systems:
             sys_entry = data["systems"].get(system.name)
             if not sys_entry:
@@ -237,7 +237,7 @@ class Runner:
             registry = self._registry(system, data)
             stale_until = None
             for spec in self.workflow.steps:
-                st = sys_entry["steps"].get(spec.name, {})
+                st = _step_state(sys_entry, spec)
                 if stale_until is not None and st.get("status") == "done":
                     st["status"] = "stale"
                     st["note"] = "上游输入或参数已变化，需要重算"
@@ -281,7 +281,7 @@ class Runner:
         registry = self._registry(system, data)
         start_index = 0
         if self.from_step:
-            start_index = self.workflow.step_by_name(self.from_step).index
+            start_index = self.workflow.resolve_spec(self.from_step).index
         for spec in self.workflow.steps[start_index:]:
             if self._interrupted:
                 self.log.warning("检测到中断，停止体系 %s", system.name)
@@ -290,7 +290,7 @@ class Runner:
             step = self.steps[spec.name]
             params = self._effective_params(system, spec)
             step_dir = self._step_dir(system.name, spec)
-            st = sys_entry["steps"][spec.name]
+            st = _step_state(sys_entry, spec)
 
             if step.name == "manual_check" and st.get("status") in ("done", "skipped"):
                 self.log.info("[%s] 跳过 %s（已放行）", system.name, spec.name)
@@ -466,7 +466,7 @@ class Runner:
         # continue: mark remaining steps of this system as skipped.
         sys_entry["status"] = "failed"
         for later in self.workflow.steps[spec.index + 1 :]:
-            later_st = sys_entry["steps"][later.name]
+            later_st = _step_state(sys_entry, later)
             if later_st.get("status") not in ("done",):
                 later_st["status"] = "skipped"
                 later_st["note"] = "上游步骤 %s 失败，本步骤未执行" % spec.name
@@ -503,14 +503,56 @@ def load_run_data(run_dir: str) -> dict:
     return RunState(run_dir).load()
 
 
+def _key_name(key: str) -> str:
+    """步骤键（如 08_em）还原为步骤名；旧版纯名称键原样返回。"""
+    if len(key) > 3 and key[:2].isdigit() and key[2] == "_":
+        return key[3:]
+    return key
+
+
+def _resolve_step_key(steps: dict, selector: str) -> Optional[str]:
+    """把用户输入的步骤定位串解析为 run_status 里的实际键。
+
+    支持：精确键（08_em）、名称（em = 同名第一个）、名称#N（em#2）。
+    """
+    if selector in steps:
+        return selector
+    name, sep, occ = selector.partition("#")
+    keys = [k for k in steps if _key_name(k) == name]
+    if not sep:
+        return keys[0] if keys else None
+    if occ.isdigit():
+        n = int(occ)
+        if 1 <= n <= len(keys):
+            return keys[n - 1]
+    return None
+
+
+def _step_state(sys_entry: dict, spec) -> dict:
+    """取某步骤出现的状态；优先步骤键，兼容旧版纯名称键，缺失则创建。"""
+    steps = sys_entry.setdefault("steps", {})
+    if spec.key in steps:
+        return steps[spec.key]
+    if spec.name in steps:
+        return steps[spec.name]
+    st = new_step_state()
+    steps[spec.key] = st
+    return st
+
+
 def find_system_step(run_dir: str, system_name: str, step_name: str):
     data = load_run_data(run_dir)
     if system_name not in data.get("systems", {}):
         raise ConfigError("run 中不存在体系: %s" % system_name)
     sys_entry = data["systems"][system_name]
-    if step_name not in sys_entry.get("steps", {}):
-        raise ConfigError("体系 %s 中不存在步骤: %s" % (system_name, step_name))
-    return data, sys_entry, sys_entry["steps"][step_name]
+    steps = sys_entry.get("steps", {})
+    target = _resolve_step_key(steps, step_name)
+    if target is None:
+        raise ConfigError(
+            "体系 %s 中不存在步骤: %s（可用: %s）"
+            % (system_name, step_name, ", ".join(steps))
+        )
+    return data, sys_entry, steps[target]
 
 
 def cmd_skip(run_dir: str, system_name: str, step_name: str, reason: str = "", outputs=None) -> dict:
@@ -520,9 +562,14 @@ def cmd_skip(run_dir: str, system_name: str, step_name: str, reason: str = "", o
         if system_name not in data.get("systems", {}):
             raise ConfigError("run 中不存在体系: %s" % system_name)
         sys_entry = data["systems"][system_name]
-        if step_name not in sys_entry.get("steps", {}):
-            raise ConfigError("体系 %s 中不存在步骤: %s" % (system_name, step_name))
-        st = sys_entry["steps"][step_name]
+        steps = sys_entry.get("steps", {})
+        target = _resolve_step_key(steps, step_name)
+        if target is None:
+            raise ConfigError(
+                "体系 %s 中不存在步骤: %s（可用: %s）"
+                % (system_name, step_name, ", ".join(steps))
+            )
+        st = steps[target]
         st["status"] = "skipped"
         st["note"] = reason or "人工/Codex 跳过"
         out_records = {}
@@ -539,7 +586,7 @@ def cmd_skip(run_dir: str, system_name: str, step_name: str, reason: str = "", o
         if sys_entry.get("status") in ("paused", "failed"):
             sys_entry["status"] = "running"
         state.save(data)
-        return {"system": system_name, "step": step_name, "status": "skipped", "reason": st["note"]}
+        return {"system": system_name, "step": target, "status": "skipped", "reason": st["note"]}
 
 
 def cmd_retry(
@@ -555,9 +602,12 @@ def cmd_retry(
             raise ConfigError("run 中不存在体系: %s" % system_name)
         sys_entry = data["systems"][system_name]
         names = list(sys_entry.get("steps", {}).keys())
-        target = step_name or names[0]
-        if target not in names:
-            raise ConfigError("体系 %s 中不存在步骤: %s" % (system_name, target))
+        target = _resolve_step_key(sys_entry.get("steps", {}), step_name or names[0])
+        if target is None:
+            raise ConfigError(
+                "体系 %s 中不存在步骤: %s（可用: %s）"
+                % (system_name, step_name, ", ".join(names))
+            )
         idx = names.index(target)
         if select is not None:
             st_target = sys_entry["steps"][target]
@@ -615,26 +665,39 @@ def cmd_clean(
         names = list(sys_entry.get("steps", {}).keys())
         idx = 0
         if from_step:
-            if from_step not in names:
-                raise ConfigError("体系 %s 中不存在步骤: %s" % (system_name, from_step))
+            target = _resolve_step_key(sys_entry.get("steps", {}), from_step)
+            if target is None:
+                raise ConfigError(
+                    "体系 %s 中不存在步骤: %s（可用: %s）"
+                    % (system_name, from_step, ", ".join(names))
+                )
+            from_step = target
             idx = names.index(from_step)
         removed = []
         dirs = _managed_step_dirs(run_dir, data, system_name)
+        # 步骤键 -> 目录 的映射（兼容旧版纯名称键）
+        step_to_dir = {}
+        for k in names:
+            nm = _key_name(k)
+            for dk, d in dirs.items():
+                if dk == k or _key_name(dk) == nm:
+                    step_to_dir[k] = d
+                    break
         if dirs and from_step:
-            names_set = set(dirs)
-            if from_step not in names_set:
+            target = _resolve_step_key(step_to_dir, from_step)
+            if target is None:
                 raise ConfigError("体系 %s 中不存在步骤: %s" % (system_name, from_step))
             trim = False
-            for name in list(dirs):
-                if name == from_step:
+            for name in list(step_to_dir):
+                if name == target:
                     trim = True
                 if not trim:
-                    del dirs[name]
+                    del step_to_dir[name]
         for name in names[idx:]:
             st = sys_entry["steps"][name]
             paths = [rec.get("path", "") for rec in (st.get("outputs") or {}).values()]
-            if name in dirs:
-                d = dirs[name]
+            if name in step_to_dir:
+                d = step_to_dir[name]
                 if os.path.isdir(d) and _under(run_dir, d):
                     if yes:
                         shutil.rmtree(d)
@@ -666,7 +729,6 @@ def _managed_step_dirs(run_dir: str, data: dict, system_name: str) -> dict:
     """Recompute managed step dirs from the run's workflow, if loadable."""
     try:
         from mdkit.config import load_workflow
-        from mdkit.config import WorkflowConfig
 
         wf_path = data.get("run", {}).get("workflow")
         if not wf_path or not os.path.isfile(wf_path):
@@ -674,7 +736,7 @@ def _managed_step_dirs(run_dir: str, data: dict, system_name: str) -> dict:
         wf = load_workflow(wf_path)
         dirs = {}
         for spec in wf.steps:
-            dirs[spec.name] = step_dir_for(wf, run_dir, system_name, spec)
+            dirs[spec.key] = step_dir_for(wf, run_dir, system_name, spec)
         return dirs
     except Exception:
         return {}

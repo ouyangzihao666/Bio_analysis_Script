@@ -391,7 +391,7 @@ def _print_grouped_compact(base: str, run_dirs: list, system_filter=None) -> Non
         statuses = []
         for d, data in runs:
             workflow = _load_run_workflow(data)
-            step_order = workflow.step_names() if workflow else []
+            step_order = workflow.step_keys() if workflow else []
             for name, sys_entry in data.get("systems", {}).items():
                 if system_filter and name not in system_filter:
                     continue
@@ -448,7 +448,7 @@ def _discover_run_dirs(root: str, maxdepth: int = 4) -> list:
 def _print_single_run(data: dict, run_dir: str, system_filter=None, detail: bool = False) -> None:
     systems = data.get("systems", {})
     workflow = _load_run_workflow(data)
-    step_order = workflow.step_names() if workflow else []
+    step_order = workflow.step_keys() if workflow else []
     shown = []
     for name, sys_entry in systems.items():
         if system_filter and name not in system_filter:
@@ -551,7 +551,7 @@ def _compact_detail(sys_entry: dict, workflow, run_dir: str, name: str,
 def _workflow_step_order(data: dict):
     """Return workflow step names in execution order (empty if unknown)."""
     wf = _load_run_workflow(data)
-    return wf.step_names() if wf else []
+    return wf.step_keys() if wf else []
 
 
 def _load_run_workflow(data: dict):
@@ -594,9 +594,13 @@ def cmd_report(args, log) -> int:
 def cmd_mdp_show(args, log) -> int:
     workflow, systems_cfg, work_dir = _load_pair(args)
     steps = load_steps(workflow.resolve_steps_dir())
-    spec = workflow.step_by_name(args.step)
-    if spec is None:
-        raise ConfigError("工作流中不存在步骤: %s" % args.step)
+    try:
+        spec = workflow.resolve_spec(args.step)
+    except ConfigError:
+        raise ConfigError(
+            "工作流中不存在步骤: %s（可用: %s）"
+            % (args.step, ", ".join(workflow.step_keys()))
+        )
     step_cls = steps.get(spec.name)
     if step_cls is None:
         raise ConfigError("未知步骤类型: %s" % spec.name)

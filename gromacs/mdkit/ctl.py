@@ -405,9 +405,18 @@ def _pid_alive(pid: int) -> bool:
         return False
     try:
         os.kill(pid, 0)
-        return True
     except (ProcessLookupError, PermissionError):
         return False
+    # kill(pid, 0) 对僵尸进程同样返回成功；僵尸已退出，不能当作存活，
+    # 否则 ctl exec start 会被陈旧的 watch_pid 卡住。
+    try:
+        with open("/proc/%d/stat" % pid, "r", encoding="ascii", errors="replace") as fh:
+            fields = fh.read().split()
+        if len(fields) > 2 and fields[2] == "Z":
+            return False
+    except OSError:
+        pass
+    return True
 
 
 def _lock_holder_pid(lock_path: str):

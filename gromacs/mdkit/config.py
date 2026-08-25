@@ -54,7 +54,9 @@ class StepSpec:
 
     @property
     def key(self) -> str:
-        return self.name
+        # 与步骤目录（08_em / 12_nvt）一致：同名步骤每次出现有独立键，
+        # run_status 按键存储，避免同名步骤互相覆盖状态。
+        return "%02d_%s" % (self.index + 1, self.name)
 
 
 class WorkflowConfig:
@@ -112,11 +114,43 @@ class WorkflowConfig:
     def step_names(self) -> List[str]:
         return [s.name for s in self.steps]
 
+    def step_keys(self) -> List[str]:
+        return [s.key for s in self.steps]
+
     def step_by_name(self, name: str) -> Optional[StepSpec]:
         for s in self.steps:
             if s.name == name:
                 return s
         return None
+
+    def step_by_key(self, key: str) -> Optional[StepSpec]:
+        for s in self.steps:
+            if s.key == key:
+                return s
+        return None
+
+    def resolve_spec(self, selector: str) -> StepSpec:
+        """按步骤键 / 名称 / 名称#N 定位一个步骤出现。
+
+        - ``08_em`` / ``12_nvt``：步骤键（与步骤目录编号一致）
+        - ``em``：同名步骤的第一个出现
+        - ``em#2``：同名步骤的第 N 个出现（从 1 起）
+        """
+        spec = self.step_by_key(selector)
+        if spec is not None:
+            return spec
+        name, sep, occ = selector.partition("#")
+        matches = [s for s in self.steps if s.name == name]
+        if not sep and matches:
+            return matches[0]
+        if sep and occ.isdigit():
+            n = int(occ)
+            if 1 <= n <= len(matches):
+                return matches[n - 1]
+        raise ConfigError(
+            "无法定位步骤 %r（可用: %s）"
+            % (selector, ", ".join(self.step_keys()))
+        )
 
 
 class Ligand:

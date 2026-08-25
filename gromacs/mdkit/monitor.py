@@ -115,8 +115,13 @@ def init_status(
     workflow_path: str,
     systems_path: str,
     systems: list,
-    step_names: list,
+    step_ids: list,
 ) -> dict:
+    """``step_ids`` 为 (步骤键, 步骤名) 列表，键如 08_em。
+
+    同名步骤每次出现都有独立键，状态互不覆盖；步骤名仅用于显示和
+    按名称定位。
+    """
     data = {
         "run": {
             "name": run_name,
@@ -130,7 +135,7 @@ def init_status(
     for system in systems:
         data["systems"][system.name] = {
             "status": "pending",
-            "steps": {name: new_step_state() for name in step_names},
+            "steps": {key: new_step_state() for key, _name in step_ids},
         }
     return data
 
@@ -141,17 +146,17 @@ def load_or_init_status(
     workflow_path: str,
     systems_path: str,
     systems: list,
-    step_names: list,
+    step_ids: list,
 ) -> dict:
     state = RunState(run_dir)
     if not state.exists():
         data = init_status(
-            run_dir, run_name, workflow_path, systems_path, systems, step_names
+            run_dir, run_name, workflow_path, systems_path, systems, step_ids
         )
         state.save(data)
     else:
         data = state.load()
-        # Merge any missing systems/steps (e.g. config grew).
+        # Merge any missing systems/steps (e.g. config grew)。
         for system in systems:
             sys_entry = data.setdefault(
                 "systems", {}
@@ -159,7 +164,20 @@ def load_or_init_status(
                 system.name,
                 {"status": "pending", "steps": {}},
             )
-            for name in step_names:
-                sys_entry["steps"].setdefault(name, new_step_state())
+            steps = sys_entry.setdefault("steps", {})
+            keyset = {key for key, _name in step_ids}
+            step_names = {name for _key, name in step_ids}
+            # 旧版 run_status 以步骤名为键：迁移到步骤键（如 08_em），
+            # 同名第一次出现的键继承旧状态，其余出现得到全新状态。
+            for key, name in step_ids:
+                if key in steps:
+                    continue
+                if name in steps and name not in keyset:
+                    steps[key] = steps.pop(name)
+                else:
+                    steps.setdefault(key, new_step_state())
+            # 清理迁移后残留的纯名称键（不再属于当前工作流的名称除外）
+            for legacy in [k for k in list(steps) if k not in keyset and k in step_names]:
+                del steps[legacy]
         state.save(data)
     return data

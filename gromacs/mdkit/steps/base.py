@@ -18,6 +18,8 @@ class Step:
       description     human-readable description
       inputs          logical input names
       outputs         list of (logical_name, filename_template, optional)
+      chain_inputs    {本步骤输出逻辑名: 首次出现时的默认输入逻辑名}
+                      同名步骤多次出现时，后续出现自动改接上一个出现的输出
       param_schema    parameter name -> {type, default, choices}
       env_requirements  tools required by this step (checked by ``doctor``)
 
@@ -31,6 +33,7 @@ class Step:
     inputs: List[str] = []
     optional_inputs: List[str] = []
     outputs: List[tuple] = []
+    chain_inputs: Dict[str, str] = {}
     param_schema: Dict[str, dict] = {}
     env_requirements: List[str] = []
 
@@ -54,8 +57,18 @@ class Step:
 
         ``registry`` is passed when available (runner, plan) so steps can
         choose between optional/candidate inputs based on what is present.
+
+        同名步骤多次出现时，若 registry 中已有本步骤上一次的输出
+        （chain_inputs 里声明的逻辑名），后续出现的输入自动替换为该输出，
+        实现 steep→cg→… 这类链式工作流。
         """
-        return list(self.inputs) + list(self.optional_inputs)
+        inputs = list(self.inputs) + list(self.optional_inputs)
+        if registry is None:
+            return inputs
+        for own, fresh in (self.chain_inputs or {}).items():
+            if fresh in inputs and registry.get(own):
+                inputs = [own if i == fresh else i for i in inputs]
+        return inputs
 
     def mdp_signature(self, params: dict, mdp_dir: str):
         """Return mdp provenance for the step signature, or None."""
@@ -199,6 +212,12 @@ class StepContext:
 
     def get_input(self, logical: str) -> str:
         return self.registry.require(logical, for_step=self.step.name)
+
+    def chain_input(self, own: str, fresh: str) -> str:
+        """链式输入：已有本步骤上一次的输出时取它，否则取首次出现的默认输入。"""
+        if self.registry is not None and self.registry.get(own):
+            return self.get_input(own)
+        return self.get_input(fresh)
 
     def copy_input(self, logical: str, rel: str) -> str:
         src = self.get_input(logical)

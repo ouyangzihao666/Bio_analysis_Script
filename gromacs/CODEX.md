@@ -8,6 +8,9 @@
 - 退出码：`0` 成功；`1` 配置/环境错误；`2` 有步骤失败；`130` 用户中断
 - 步骤状态：`pending / running / done / skipped / failed / stale / awaiting_input / interrupted`
 - 体系状态：`pending / running / done / failed / paused / interrupted`
+- 步骤键：`steps` 字典与状态输出以“出现键”为键（`%02d_<name>`，如 `08_em`、`12_nvt`）；同名步骤多次出现时每个出现独立记录状态/签名，互不覆盖；旧版按步骤名存储的 run_status 会在下次运行时自动迁移
+- 步骤定位：`retry/skip/rollback/clean/--from/mdp-show` 的 `<step>` 支持 步骤键（`08_em`）、步骤名（`em` = 同名第一个）、`名称#N`（`em#2` = 同名第 N 个）
+- 同名步骤链式：em/nvt/npt/md 内置 `chain_inputs`，多次出现时自动接续上一次输出（steep→cg→…），`--from` 也可用 `em#2` 精确续跑
 - `mdkit status --json` 对运行中的 mdrun 注入 `progress`：`{step, time_ps, nsteps, percent}`
 - 运行目录：`work_dir`（来自 systems.yaml `work_dir` 或 `--work-dir`），状态文件 `run_status.json`，锁文件 `.mdkit.lock`
 - 拆分步骤：`split_complex`（PyMOL，复合物→蛋白+内嵌配体）、`split_ligand`（确定性解析器）、`pymol_split_ligand`（PyMOL 配体拆分），输出 logical 分别为 `split_protein_pdb`/`split_ligand_pdb:<name>` 与 `ligand_mol:<name>`；`protein_prep`/`ligand_prep` 自动优先消费拆分产物
@@ -37,10 +40,10 @@ mdkit report result --json
 mdkit skip result <system> <step> --reason "修复了配体电荷" [--output logical=path]
 
 # 6. 重跑 / 回退 / 清理
-mdkit retry result <system> <step>
+mdkit retry result <system> <step>        # <step> 可用 08_em / em / em#2
 mdkit retry result <system> <step> --select <key>   # 同名配体歧义选择
 mdkit rollback result <system> <step>
-mdkit clean result <system> --from <step> --yes   # 删除失效输出，谨慎使用
+mdkit clean result <system> --from <step> --yes   # 删除失效输出，谨慎使用；<step> 同上支持 08_em / em / em#2
 
 # 7. 断点续跑 / 强制重跑
 mdkit run -w ... -s ... --from <step> --force
@@ -81,12 +84,12 @@ mdkit ctl queue list/hold/release/add/remove -q ./batch/queue.json --system <nam
 mdkit ctl queue sync -q ./batch/queue.json    # 按 systems.yaml 增删/刷新绑定
 
 # 4. 人工修复后干预（运行中体系默认优雅中断+checkpoint 续跑；--force 从头重跑）
-mdkit ctl retry  -q ./batch/queue.json <system> [<step>] [--force]
+mdkit ctl retry  -q ./batch/queue.json <system> [<step>] [--force]   # [<step>] 支持 em / 08_em / em#2
 mdkit ctl skip   -q ./batch/queue.json <system> <step> --reason "..."
 mdkit ctl rollback / clean -q ./batch/queue.json <system> ...
 
 # 5. 停止执行器（首次：停止接收新任务，等在跑任务结束；再次：强制终止在跑任务，
-#    含 gmx 子进程；watch 退出码 130）
+#    含 gmx 子进程；stop 后约 2 秒内收尾退出，watch 退出码 130）
 mdkit ctl exec stop -q ./batch/queue.json
 ```
 

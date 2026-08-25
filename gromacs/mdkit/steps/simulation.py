@@ -85,9 +85,10 @@ class _SimulationStep(Step):
 
 class EmStep(_SimulationStep):
     name = "em"
-    version = "1.0"
+    version = "1.2"
     description = "能量最小化"
     inputs = ["ions_gro", "ions_top"]
+    chain_inputs = {"em_gro": "ions_gro"}
     mdp_file = "minim.mdp"
     param_schema = dict(_SimulationStep.param_schema)
     param_schema["mdp"] = {"type": str, "default": "minim"}
@@ -100,7 +101,7 @@ class EmStep(_SimulationStep):
     ]
 
     def build_commands(self, ctx):
-        gro_in = ctx.get_input("ions_gro")
+        gro_in = ctx.chain_input("em_gro", "ions_gro")
         tpr = ctx.register_output("em_tpr", "%s_em.tpr" % ctx.system.name)
         for logical, suffix, optional in (
             ("em_gro", "gro", False),
@@ -111,7 +112,7 @@ class EmStep(_SimulationStep):
             ctx.register_output(
                 logical, "%s_em.%s" % (ctx.system.name, suffix), optional=optional
             )
-        grompp = self._grompp(ctx, tpr, self.mdp_file, "-c", gro_in)
+        grompp = self._grompp(ctx, tpr, self.mdp_file, "-c", gro_in, "-r", gro_in)
         mdrun = self._mdrun_args(ctx, "%s_em" % ctx.system.name, tpr)
         to = ctx.params.get("timeout")
         return [("gmx", grompp, None, to), ("gmx", mdrun, None, to)]
@@ -119,9 +120,10 @@ class EmStep(_SimulationStep):
 
 class NvtStep(_SimulationStep):
     name = "nvt"
-    version = "1.0"
+    version = "1.1"
     description = "NVT 平衡"
     inputs = ["em_gro", "ions_top"]
+    chain_inputs = {"nvt_gro": "em_gro"}
     param_schema = dict(_SimulationStep.param_schema)
     param_schema["mdp"] = {"type": str, "default": "nvt"}
     mdp_file = "nvt.mdp"
@@ -136,7 +138,7 @@ class NvtStep(_SimulationStep):
     ]
 
     def build_commands(self, ctx):
-        gro_in = ctx.get_input("em_gro")
+        gro_in = ctx.chain_input("nvt_gro", "em_gro")
         tpr = ctx.register_output("nvt_tpr", "%s_nvt.tpr" % ctx.system.name)
         for logical, suffix, optional in (
             ("nvt_gro", "gro", False),
@@ -157,9 +159,10 @@ class NvtStep(_SimulationStep):
 
 class NptStep(_SimulationStep):
     name = "npt"
-    version = "1.0"
+    version = "1.1"
     description = "NPT 平衡"
     inputs = ["nvt_gro", "nvt_cpt", "ions_top"]
+    chain_inputs = {"npt_gro": "nvt_gro"}
     param_schema = dict(_SimulationStep.param_schema)
     param_schema["mdp"] = {"type": str, "default": "npt"}
     mdp_file = "npt.mdp"
@@ -174,7 +177,7 @@ class NptStep(_SimulationStep):
     ]
 
     def build_commands(self, ctx):
-        gro_in = ctx.get_input("nvt_gro")
+        gro_in = ctx.chain_input("npt_gro", "nvt_gro")
         cpt_in = ctx.get_input("nvt_cpt")
         tpr = ctx.register_output("npt_tpr", "%s_npt.tpr" % ctx.system.name)
         for logical, suffix, optional in (
@@ -198,9 +201,10 @@ class NptStep(_SimulationStep):
 
 class MdStep(_SimulationStep):
     name = "md"
-    version = "1.0"
+    version = "1.1"
     description = "生产 MD 模拟"
     inputs = ["npt_gro", "npt_cpt", "ions_top"]
+    chain_inputs = {"md_gro": "npt_gro"}
     param_schema = dict(_SimulationStep.param_schema)
     mdp_file = "md.mdp"
     outputs = [
@@ -213,7 +217,7 @@ class MdStep(_SimulationStep):
     ]
 
     def build_commands(self, ctx):
-        gro_in = ctx.get_input("npt_gro")
+        gro_in = ctx.chain_input("md_gro", "npt_gro")
         cpt_in = ctx.get_input("npt_cpt")
         tpr = ctx.register_output("md_tpr", "%s_md.tpr" % ctx.system.name)
         for logical, suffix, optional in (

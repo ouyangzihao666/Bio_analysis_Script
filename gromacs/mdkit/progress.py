@@ -5,6 +5,28 @@ from __future__ import annotations
 import os
 import re
 
+_TAIL_BYTES = 256 * 1024
+
+
+def _read_tail(path: str, max_bytes: int = _TAIL_BYTES) -> str:
+    """Read the tail of a file without scanning it from the beginning.
+
+    mdrun 的进度文件在模拟期间持续增长，每次 ``ctl status`` 都把整个
+    文件从头读一遍会浪费 IO/CPU；最后的进度行永远在文件末尾附近，
+    受限尾部读取就足够了。
+    """
+    try:
+        size = os.path.getsize(path)
+        if size <= 0:
+            return ""
+        with open(path, "rb") as fh:
+            if size > max_bytes:
+                fh.seek(size - max_bytes)
+            data = fh.read()
+        return data.decode("utf-8", errors="replace")
+    except OSError:
+        return ""
+
 
 def load_run_workflow(data: dict):
     """Workflow object recorded in a run_status.json, or None."""
@@ -24,7 +46,7 @@ def step_progress(workflow, run_dir: str, system_name: str, step_name: str):
     try:
         from mdkit.runner import step_dir_for
 
-        spec = workflow.step_by_name(step_name)
+        spec = workflow.step_by_key(step_name) or workflow.step_by_name(step_name)
         if spec is None:
             return None
         step_dir = step_dir_for(workflow, run_dir, system_name, spec)
@@ -33,15 +55,14 @@ def step_progress(workflow, run_dir: str, system_name: str, step_name: str):
             step_dir, ".stage", "%s_%s.mdrun.out" % (system_name, step_name)
         )
         if os.path.isfile(out):
-            with open(out, "r", encoding="utf-8", errors="replace") as fh:
-                for line in fh:
-                    low = line.lower()
-                    if (
-                        "remaining wall clock time" in low
-                        or "will finish" in low
-                        or "finish" in low
-                    ):
-                        remaining = line.strip()
+            for line in _read_tail(out).splitlines():
+                low = line.lower()
+                if (
+                    "remaining wall clock time" in low
+                    or "will finish" in low
+                    or "finish" in low
+                ):
+                    remaining = line.strip()
         log = os.path.join(step_dir, ".stage", "%s_%s.log" % (system_name, step_name))
         if not os.path.isfile(log):
             if remaining is None:
@@ -55,17 +76,16 @@ def step_progress(workflow, run_dir: str, system_name: str, step_name: str):
             }
         last = None
         in_table = False
-        with open(log, "r", encoding="utf-8", errors="replace") as fh:
-            for line in fh:
-                if "Step" in line and "Time" in line:
-                    in_table = True
-                    continue
-                if in_table:
-                    m = re.match(r"^\s*(\d+)\s+([0-9.eE+-]+)\s*$", line)
-                    if m:
-                        last = (int(m.group(1)), float(m.group(2)))
-                    else:
-                        in_table = False
+        for line in _read_tail(log).splitlines():
+            if "Step" in line and "Time" in line:
+                in_table = True
+                continue
+            if in_table:
+                m = re.match(r"^\s*(\d+)\s+([0-9.eE+-]+)\s*$", line)
+                if m:
+                    last = (int(m.group(1)), float(m.group(2)))
+                else:
+                    in_table = False
         if not last:
             if remaining is None:
                 return None
