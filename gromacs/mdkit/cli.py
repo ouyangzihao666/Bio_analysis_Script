@@ -851,6 +851,11 @@ def build_parser() -> argparse.ArgumentParser:
     ep.set_defaults(func=ctl_exec)
     ep = esub.add_parser("stop")
     _add_queue_arg(ep)
+    ep.add_argument(
+        "--force",
+        action="store_true",
+        help="直接 SIGKILL 终止 mdrun（不保存 checkpoint）；默认第二次 stop 是注入 SIGINT 优雅中断",
+    )
     ep.add_argument("--json", action="store_true")
     ep.set_defaults(func=ctl_exec)
     ep = esub.add_parser("status")

@@ -348,39 +348,68 @@ def ctl_exec(args, log) -> int:
             log.info("watch 已启动（pid=%s，日志 %s）", proc.pid, log_path)
         return 0
     if action == "stop":
+        force = bool(getattr(args, "force", False))
+
         def mark_stop(data: dict) -> dict:
             pid = data["queue"].get("watch_pid")
             already = bool(data["queue"].get("stop_requested_before"))
             data["queue"]["stop_requested"] = True
             data["queue"]["stop_requested_before"] = True
             watch_alive = bool(pid and _pid_alive(pid))
-            killed = []
-            if watch_alive:
-                # 一律发 SIGTERM：watch 在收到第二次信号时会对运行中的
-                # 子进程组（mdkit run → gmx）发 SIGKILL；直接 SIGKILL watch
-                # 会让子进程成为孤儿继续占用 GPU。
-                os.kill(pid, signal.SIGTERM)
-            if already:
-                # 兜底：直接终止仍在运行体系的 mdkit run 进程组（含 gmx），
-                # 覆盖 watch 已不在运行但残留子进程的场景。
-                killed = _kill_run_processes(data["items"])
-                if not watch_alive:
-                    for name in killed:
+            signaled = []
+            if force:
+                # --force：直接 SIGKILL mdkit run 及其 gmx mdrun 子进程，
+                # 不保存 checkpoint。
+                signaled = _signal_run_processes(
+                    data["items"], signal.SIGKILL, include_children=True
+                )
+                if watch_alive:
+                    # 让 watch 尽快收尾退出；子进程已被 SIGKILL，watch 的
+                    # 二次信号兜底不会再有副作用。
+                    os.kill(pid, signal.SIGTERM)
+                else:
+                    for name in signaled:
                         it = data["items"][name]
                         it["status"] = "failed"
                         it["note"] = "watch 已不在运行，强制终止残留进程"
+            elif already:
+                # 第二次 stop：向 mdkit run 注入 SIGINT（等同 Ctrl+C），
+                # runner 把中断转达给 gmx mdrun，mdrun 在下一个邻居搜索步
+                # 优雅停止并写 checkpoint，然后自行退出。
+                # 不给 watch 发第二个 SIGTERM：会触发 watch 二次信号的
+                # SIGKILL 兜底，违背优雅中断的意图。
+                signaled = _signal_run_processes(data["items"], signal.SIGINT)
+            elif watch_alive:
+                # 第一次 stop：只标记 stop_requested，watch 不再启动新任务，
+                # 等当前 mdrun 自然跑完后以 130 退出。
+                os.kill(pid, signal.SIGTERM)
             return {
                 "watch_pid": pid,
                 "watch_alive": watch_alive,
                 "stop_requested": True,
-                "forced": already,
-                "killed": killed,
+                "forced": bool(already),
+                "mode": "force" if force else ("interrupt" if already else "graceful"),
+                "signaled": signaled,
             }
 
         result = q.locked(mark_stop, timeout=10.0)
         emit(result, args.json)
         if not args.json and log:
-            log.info("stop 已请求（watch 等在跑任务结束后退出，再次 stop 强制终止）")
+            mode = result.get("mode")
+            if mode == "force":
+                log.info(
+                    "已强制终止 mdrun（SIGKILL，不保存 checkpoint）: %s",
+                    ", ".join(result["signaled"]) or "无运行体系",
+                )
+            elif mode == "interrupt":
+                log.info(
+                    "已向运行中 mdrun 注入 SIGINT（等同 Ctrl+C，gmx 保存 checkpoint 后自行退出）: %s",
+                    ", ".join(result["signaled"]) or "无运行体系",
+                )
+            else:
+                log.info(
+                    "stop 已请求（watch 等当前任务结束后退出；再次 stop 注入 SIGINT 优雅中断，--force 直接终止）"
+                )
         return 0
     if action == "status":
         data = q.load()
@@ -438,13 +467,56 @@ def _lock_holder_pid(lock_path: str):
         fh.close()
 
 
-def _kill_run_processes(items: dict) -> list:
-    """Kill lingering ``mdkit run`` process groups for running queue items.
+def _child_pids(pid: int) -> list:
+    """Direct children of a process (e.g. gmx mdrun under ``mdkit run``).
+
+    gmx 由 CommandRunner 以 ``start_new_session=True`` 启动，是独立的
+    会话/进程组，对 ``mdkit run`` 发信号不会到达 gmx，需要单独定位其 pid。
+    优先读 /proc/<pid>/task/<pid>/children；不可读时退化为扫描 /proc/*/stat。
+    """
+    children = []
+    try:
+        with open(
+            "/proc/%d/task/%d/children" % (pid, pid),
+            "r",
+            encoding="ascii",
+            errors="replace",
+        ) as fh:
+            children = [int(tok) for tok in fh.read().split() if tok.isdigit()]
+    except OSError:
+        children = []
+    if children:
+        return children
+    try:
+        for ent in os.listdir("/proc"):
+            if not ent.isdigit():
+                continue
+            try:
+                with open(
+                    os.path.join("/proc", ent, "stat"),
+                    "r",
+                    encoding="ascii",
+                    errors="replace",
+                ) as fh:
+                    fields = fh.read().split()
+                if len(fields) > 3 and fields[3] == str(pid):
+                    children.append(int(fields[0]))
+            except OSError:
+                continue
+    except OSError:
+        pass
+    return children
+
+
+def _signal_run_processes(items: dict, sig: int, include_children: bool = False) -> list:
+    """Send a signal to each running ``mdkit run`` process.
 
     Reads each running item's ``.mdkit.lock`` (flock-held) to find the run
-    process and SIGKILLs its process group, which includes gmx mdrun.
+    process. 当 ``include_children`` 为真时（--force），同时对 gmx mdrun
+    子进程所在进程组发送同一信号；优雅中断路径只发 ``mdkit run`` 本身，
+    由 runner 把中断转达给 gmx（保证 mdrun 只收到一个信号）。
     """
-    killed = []
+    signaled = []
     for name, item in items.items():
         if item.get("status") != "running":
             continue
@@ -452,15 +524,23 @@ def _kill_run_processes(items: dict) -> list:
         pid = _lock_holder_pid(lock_path)
         if pid is None or not _pid_alive(pid):
             continue
+        # 先定位子进程再杀 run：run 一旦退出，/proc 下的子进程列表
+        # 就不可读了，gmx 会变成孤儿继续占用 GPU。
+        children = _child_pids(pid) if include_children else []
         try:
-            os.killpg(os.getpgid(pid), signal.SIGKILL)
-        except (ProcessLookupError, PermissionError, OSError):
+            os.kill(pid, sig)
+        except OSError:
+            continue
+        for cpid in children:
             try:
-                os.kill(pid, signal.SIGKILL)
-            except OSError:
-                continue
-        killed.append(name)
-    return killed
+                os.killpg(os.getpgid(cpid), sig)
+            except (ProcessLookupError, PermissionError, OSError):
+                try:
+                    os.kill(cpid, sig)
+                except OSError:
+                    continue
+        signaled.append(name)
+    return signaled
 
 
 # ----------------------------------------------------------------------

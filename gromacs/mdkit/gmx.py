@@ -25,7 +25,10 @@ class CommandRunner:
     def interrupt(self) -> None:
         if self._current_proc is not None and self._current_proc.poll() is None:
             try:
-                os.killpg(os.getpgid(self._current_proc.pid), signal.SIGTERM)
+                # 发 SIGINT（等同终端 Ctrl+C）：gmx mdrun 收到后会在下一个
+                # 邻居搜索步优雅停止并写 checkpoint（GROMACS 对 SIGINT/
+                # SIGTERM 同等处理，SIGINT 更贴近人工中断语义）。
+                os.killpg(os.getpgid(self._current_proc.pid), signal.SIGINT)
             except (ProcessLookupError, PermissionError):
                 try:
                     self._current_proc.terminate()
