@@ -5,7 +5,7 @@ from __future__ import annotations
 import os
 import re
 
-_TAIL_BYTES = 256 * 1024
+_TAIL_BYTES = 4 * 1024
 
 
 def _read_tail(path: str, max_bytes: int = _TAIL_BYTES) -> str:
