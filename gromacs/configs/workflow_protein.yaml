@@ -22,6 +22,9 @@ steps:
   - step: em
     params:
       verbose: true
+    # 步骤级额外参数：透传步骤（box/solvate/em/nvt/npt/md/index/traj_correct）
+    # 原样附加到其 gmx 命令；未指定则该步骤无额外参数。示例：EM 走 CPU 非键计算
+    # extra_args: "-nb cpu"
   - step: nvt
     params:
       verbose: true

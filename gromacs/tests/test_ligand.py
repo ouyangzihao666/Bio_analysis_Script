@@ -112,7 +112,7 @@ class LigandIntegrationTests(unittest.TestCase):
         )
         self.assertEqual(code, 0)
         steps = data["systems"]["comp"]["steps"]
-        self.assertEqual(steps["complex_merge"]["status"], "done")
+        self.assertEqual(steps["06_complex_merge"]["status"], "done")
         run_dir = os.path.join(self.ws.root, "result")
         lig_dir = os.path.join(run_dir, "comp", "05_ligand_prep")
         self.assertTrue(os.path.isfile(os.path.join(lig_dir, "FDME_GMX.itp")))
@@ -161,8 +161,8 @@ class LigandIntegrationTests(unittest.TestCase):
             )
         )
         steps = data["systems"]["comp"]["steps"]
-        self.assertEqual(steps["split_complex"]["status"], "done")
-        self.assertEqual(steps["ligand_prep"]["status"], "done")
+        self.assertEqual(steps["02_split_complex"]["status"], "done")
+        self.assertEqual(steps["05_ligand_prep"]["status"], "done")
 
     def test_multi_molecule_without_names_left_unexpanded(self):
         self.ws.write("inputs/two.mol2", MULTI_MOL2)
@@ -179,7 +179,7 @@ class LigandIntegrationTests(unittest.TestCase):
             "    ligands:\n      - {file: inputs/two.mol2, charge: 0}\n"
         )
         self.assertEqual(code, 2)
-        st = data["systems"]["comp"]["steps"]["split_ligand"]
+        st = data["systems"]["comp"]["steps"]["03_split_ligand"]
         self.assertEqual(st["status"], "awaiting_input")
         self.assertIn("FME", st["note"])
         self.assertIn("BDO", st["note"])
@@ -197,7 +197,7 @@ class LigandIntegrationTests(unittest.TestCase):
             "    ligands:\n      - {file: inputs/two.mol2, names: [ONLY], charge: 0}\n"
         )
         self.assertEqual(code, 2)
-        st = data["systems"]["comp"]["steps"]["split_ligand"]
+        st = data["systems"]["comp"]["steps"]["03_split_ligand"]
         self.assertEqual(st["status"], "awaiting_input")
         self.assertIn("FME", st["note"])
 

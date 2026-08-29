@@ -1,6 +1,7 @@
 # 体系清单示例：并行 MD（多体系并发 + GPU/CPU 槽位绑定）
 # 相对路径基于本文件所在目录解析
 # 与 systems_example.yaml 的区别：增加了 slots / concurrency / 每体系 slot 绑定
+# 步骤级额外参数（如某步骤单独走 CPU/GPU）请在 workflow.yaml 的步骤上配置 extra_args
 
 work_dir: ./result
 

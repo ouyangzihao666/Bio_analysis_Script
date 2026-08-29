@@ -16,7 +16,6 @@ from __future__ import annotations
 
 import json
 import os
-import shlex
 import shutil
 import signal
 import subprocess
@@ -24,8 +23,8 @@ import sys
 import time
 from typing import List, Optional
 
-from mdkit.batch import MDKIT_SCRIPT, merge_cli_options, write_temp_systems
-from mdkit.config import load_systems, load_workflow
+from mdkit.batch import MDKIT_SCRIPT, merged_extra_for_step, write_temp_systems
+from mdkit.config import SIM_STEPS, load_systems, load_workflow
 from mdkit.exceptions import ConfigError
 from mdkit.monitor import RunState
 from mdkit.queue import Queue, new_item, run_locked
@@ -34,13 +33,9 @@ from mdkit.runner import (
     cmd_retry,
     cmd_rollback,
     cmd_skip,
-    effective_params,
     step_dir_for,
 )
 from mdkit.steps import load_steps
-
-
-SIM_STEPS = ("em", "nvt", "npt", "md")
 
 
 class Watch:
@@ -101,7 +96,6 @@ class Watch:
             self.concurrency = 1
             self.single_mode = True
         self.steps = load_steps(self.workflow.resolve_steps_dir())
-        self.md_spec = self.workflow.step_by_name("md")
         self._install_signal_handlers()
 
     def _install_signal_handlers(self) -> None:
@@ -204,12 +198,17 @@ class Watch:
                 loads[info["template"]] += 1
         return min(loads, key=lambda k: loads[k])
 
-    def _merged_extra(self, item: dict, slot_args: str) -> str:
+    def _merged_by_step(self, item: dict, tmpl: int) -> dict:
+        """按步骤合并槽位参数与步骤自身 extra_args（步骤参数优先）。"""
         system = self._system(item["name"])
-        eff = effective_params(self.workflow, self.steps, system, self.md_spec)
-        base = eff.get("extra_args") or ""
-        merged = merge_cli_options(shlex.split(base), shlex.split(slot_args))
-        return shlex.join(merged)
+        merged = {}
+        for step_name in SIM_STEPS:
+            if self.workflow.step_by_name(step_name):
+                merged[step_name] = merged_extra_for_step(
+                    self.workflow, self.steps, system, step_name,
+                    self._template_args(tmpl),
+                )
+        return merged
 
     def _launch(self, data: dict, items: List[dict]) -> None:
         if self._interrupted or self._stop_requested:
@@ -231,12 +230,11 @@ class Watch:
             if run_locked(item["run_dir"]):
                 continue
             tmpl = item["slot"] if item["slot"] is not None else self._least_loaded(items)
-            slot_args = self._template_args(tmpl)
             run_dir = item["run_dir"]
             tmp_systems = os.path.join(
                 os.path.dirname(run_dir), ".batch", "%s.yaml" % item["name"]
             )
-            merged = self._merged_extra(item, slot_args)
+            merged = self._merged_by_step(item, tmpl)
             extra = item.get("resume") or {}
             write_temp_systems(
                 self.workflow,

@@ -9,6 +9,7 @@ class BoxStep(Step):
     name = "box"
     version = "1.0"
     description = "editconf 定义模拟盒子"
+    passthrough_extra_args = True
     inputs = []
     outputs = [("box_gro", "{system}_waterbox.gro", False)]
     param_schema = {
@@ -19,6 +20,7 @@ class BoxStep(Step):
         },
         "box_distance": {"type": float, "default": 1.2},
         "center": {"type": bool, "default": True},
+        "extra_args": {"type": str, "default": ""},
     }
     env_requirements = ["gmx"]
 

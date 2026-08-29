@@ -159,10 +159,10 @@ class NvtStep(_SimulationStep):
 
 class NptStep(_SimulationStep):
     name = "npt"
-    version = "1.1"
+    version = "1.2"
     description = "NPT 平衡"
     inputs = ["nvt_gro", "nvt_cpt", "ions_top"]
-    chain_inputs = {"npt_gro": "nvt_gro"}
+    chain_inputs = {"npt_gro": "nvt_gro", "npt_cpt": "nvt_cpt"}
     param_schema = dict(_SimulationStep.param_schema)
     param_schema["mdp"] = {"type": str, "default": "npt"}
     mdp_file = "npt.mdp"
@@ -178,7 +178,7 @@ class NptStep(_SimulationStep):
 
     def build_commands(self, ctx):
         gro_in = ctx.chain_input("npt_gro", "nvt_gro")
-        cpt_in = ctx.get_input("nvt_cpt")
+        cpt_in = ctx.chain_input("npt_cpt", "nvt_cpt")
         tpr = ctx.register_output("npt_tpr", "%s_npt.tpr" % ctx.system.name)
         for logical, suffix, optional in (
             ("npt_gro", "gro", False),

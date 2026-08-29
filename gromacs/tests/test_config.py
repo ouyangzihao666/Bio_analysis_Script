@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import unittest
 
 from mdkit.config import load_systems, load_workflow
@@ -69,6 +70,78 @@ class ConfigTests(unittest.TestCase):
         )
         with self.assertRaises(ConfigError):
             load_workflow(path)
+
+    def test_step_level_extra_args(self):
+        path = self.ws.write(
+            "workflow.yaml",
+            "name: t\n"
+            "steps:\n"
+            "  - step: em\n"
+            "    extra_args: \"-ntomp 8 -nb cpu\"\n"
+            "  - step: md\n"
+            "    params:\n"
+            "      extra_args: \"-gpu_id 1\"\n",
+        )
+        wf = load_workflow(path)
+        self.assertEqual(
+            wf.step_by_name("em").params["extra_args"], "-ntomp 8 -nb cpu"
+        )
+        # 步骤级 extra_args 优先于 params.extra_args
+        path2 = self.ws.write(
+            "workflow2.yaml",
+            "name: t\n"
+            "steps:\n"
+            "  - step: md\n"
+            "    extra_args: \"-gpu_id 0\"\n"
+            "    params:\n"
+            "      extra_args: \"-gpu_id 1\"\n",
+        )
+        wf2 = load_workflow(path2)
+        self.assertEqual(wf2.step_by_name("md").params["extra_args"], "-gpu_id 0")
+
+    def test_step_level_extra_args_must_be_string(self):
+        path = self.ws.write(
+            "workflow.yaml",
+            "name: t\n"
+            "steps:\n"
+            "  - step: md\n"
+            "    extra_args: [\"-nb\", \"cpu\"]\n",
+        )
+        with self.assertRaises(ConfigError):
+            load_workflow(path)
+
+    def test_extra_args_ignore_and_passthrough_steps(self):
+        self.ws.add_protein("protein_A.pdb")
+        wf_path = self.ws.write(
+            "workflow.yaml",
+            "name: t\n"
+            "mdp_dir: %s\n"
+            "steps:\n"
+            "  - step: env_check\n"
+            "    extra_args: \"-ignored 1\"\n"
+            "  - step: box\n"
+            "    extra_args: \"-noc\"\n"
+            % os.path.join(
+                os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                "configs",
+                "mdp",
+            ),
+        )
+        systems_path = self.ws.write(
+            "systems.yaml",
+            "systems:\n"
+            "  - name: a\n"
+            "    protein: {file: inputs/protein_A.pdb}\n",
+        )
+        steps = load_steps(None)
+        wf = load_workflow(wf_path)
+        system = load_systems(systems_path).system_by_name("a")
+        env = effective_params(wf, steps, system, wf.step_by_name("env_check"))
+        # 忽略步骤：extra_args 被接受但不出现在有效参数里
+        self.assertNotIn("extra_args", env)
+        box = effective_params(wf, steps, system, wf.step_by_name("box"))
+        # 透传步骤：extra_args 进入有效参数
+        self.assertEqual(box["extra_args"], "-noc")
 
     def test_unknown_step_in_workflow(self):
         path = self.ws.write(

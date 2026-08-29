@@ -12,6 +12,7 @@ class TrajCorrectStep(Step):
     name = "traj_correct"
     version = "1.0"
     description = "轨迹周期性校正：whole → nojump → center + pbc + compact"
+    passthrough_extra_args = True
     inputs = ["md_tpr", "md_gro", "index_ndx"]
     outputs = [
         ("corrected_xtc", "{system}_md_corrected.xtc", False),
@@ -26,6 +27,7 @@ class TrajCorrectStep(Step):
         "whole_group": {"type": str, "default": "System"},
         "center_group": {"type": str, "default": "Protein"},
         "output_group": {"type": str, "default": "System"},
+        "extra_args": {"type": str, "default": ""},
     }
     env_requirements = ["gmx"]
 

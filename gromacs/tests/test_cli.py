@@ -36,11 +36,11 @@ class StatusFilterTests(unittest.TestCase):
             wf_path,
             "systems.yaml",
             [SimpleNamespace(name="caseA"), SimpleNamespace(name="caseB")],
-            ["env_check", "md"],
+            [("01_md", "md"), ("02_env_check", "env_check")],
         )
         data["run"]["workflow"] = wf_path
-        data["systems"]["caseA"]["steps"]["env_check"]["status"] = "done"
-        data["systems"]["caseA"]["steps"]["md"]["status"] = "running"
+        data["systems"]["caseA"]["steps"]["02_env_check"]["status"] = "done"
+        data["systems"]["caseA"]["steps"]["01_md"]["status"] = "running"
         data["systems"]["caseA"]["status"] = "running"
         RunState(self.run_dir).save(data)
         return data
@@ -61,7 +61,7 @@ class StatusFilterTests(unittest.TestCase):
     def test_compact_shows_all_systems_with_summary(self):
         code, text = self._run_status()
         self.assertEqual(code, 0)
-        self.assertIn("[caseA] running  md", text)
+        self.assertIn("[caseA] running  01_md", text)
         self.assertIn("[caseB] pending", text)
         self.assertIn("汇总: running 1, pending 1", text)
         self.assertNotIn("另有", text)
@@ -76,10 +76,10 @@ class StatusFilterTests(unittest.TestCase):
         code, text = self._run_status(detail=True)
         self.assertEqual(code, 0)
         self.assertIn("汇总:", text)
-        self.assertIn("  md ", text)
-        self.assertIn("  env_check", text)
-        md_pos = text.index("md ")
-        env_pos = text.index("env_check")
+        self.assertIn("  01_md ", text)
+        self.assertIn("  02_env_check", text)
+        md_pos = text.index("01_md")
+        env_pos = text.index("02_env_check")
         self.assertLess(md_pos, env_pos)
 
     def test_compact_failed_line_shows_step_and_error(self):
@@ -92,14 +92,14 @@ class StatusFilterTests(unittest.TestCase):
             wf_path,
             "systems.yaml",
             [SimpleNamespace(name="caseX")],
-            ["em", "nvt"],
+            [("01_em", "em"), ("02_nvt", "nvt")],
         )
         data["run"]["workflow"] = wf_path
-        data["systems"]["caseX"]["steps"]["em"]["status"] = "failed"
-        data["systems"]["caseX"]["steps"]["em"]["error"] = (
+        data["systems"]["caseX"]["steps"]["01_em"]["status"] = "failed"
+        data["systems"]["caseX"]["steps"]["01_em"]["error"] = (
             "命令失败（退出码 1）: gmx mdrun -deffnm caseX_em 很长很长的错误信息"
         )
-        data["systems"]["caseX"]["steps"]["nvt"]["status"] = "skipped"
+        data["systems"]["caseX"]["steps"]["02_nvt"]["status"] = "skipped"
         data["systems"]["caseX"]["status"] = "failed"
         RunState(self.run_dir).save(data)
         out = io.StringIO()
@@ -108,7 +108,7 @@ class StatusFilterTests(unittest.TestCase):
             code = cmd_status(args, None)
         self.assertEqual(code, 0)
         text = out.getvalue()
-        self.assertIn("[caseX] failed  em  (命令失败", text)
+        self.assertIn("[caseX] failed  01_em  (命令失败", text)
         self.assertIn("汇总: failed 1", text)
 
     def test_status_discovers_parent_run_dirs(self):
@@ -126,10 +126,10 @@ class StatusFilterTests(unittest.TestCase):
                 wf_path,
                 "systems.yaml",
                 [SimpleNamespace(name=name)],
-                ["env_check", "md"],
+                [("01_env_check", "env_check"), ("02_md", "md")],
             )
-            data["systems"][name]["steps"]["env_check"]["status"] = "done"
-            data["systems"][name]["steps"]["md"]["status"] = "running"
+            data["systems"][name]["steps"]["01_env_check"]["status"] = "done"
+            data["systems"][name]["steps"]["02_md"]["status"] = "running"
             data["systems"][name]["status"] = "running"
             RunState(d).save(data)
         out = io.StringIO()
@@ -164,7 +164,7 @@ class StatusFilterTests(unittest.TestCase):
                 wf_path,
                 "systems.yaml",
                 [SimpleNamespace(name=name)],
-                ["env_check", "md"],
+                [("01_env_check", "env_check"), ("02_md", "md")],
             )
             RunState(d).save(data)
         out = io.StringIO()

@@ -93,6 +93,7 @@ class Runner:
         registry,
         mdp_dir,
         choice_answer=None,
+        chain_prev: bool = False,
     ):
         return StepContext(
             system=system,
@@ -110,7 +111,15 @@ class Runner:
             workflow=self.workflow,
             steps=self.steps,
             choice_answer=choice_answer,
+            chain_prev=chain_prev,
         )
+
+    def _chain_prev(self, spec) -> bool:
+        """同名步骤多次出现时，后续出现接续上一次输出。"""
+        for s in self.workflow.steps:
+            if s.name == spec.name:
+                return s.index != spec.index
+        return False
 
     def _registry(self, system, data) -> FileRegistry:
         registry = FileRegistry(
@@ -142,11 +151,16 @@ class Runner:
                     registry.set(logical, rec["path"], producer=spec.name)
         return registry
 
-    def _input_hashes(self, step, system, registry) -> Dict[str, str]:
+    def _input_hashes(self, step, system, registry,
+                      chain_prev: bool = False) -> Dict[str, str]:
         hashes = {}
         optional = set(step.optional_inputs)
         seen = set()
-        for logical in step.resolve_inputs(system, registry):
+        if step.chain_inputs:
+            inputs = step.resolve_inputs(system, registry, chain_prev=chain_prev)
+        else:
+            inputs = step.resolve_inputs(system, registry)
+        for logical in inputs:
             if logical in seen:
                 continue
             seen.add(logical)
@@ -155,12 +169,17 @@ class Runner:
                 hashes[logical] = sha256_file(path)
         return hashes
 
-    def _check_inputs(self, step, system, registry, for_step_dir: str) -> Dict[str, str]:
+    def _check_inputs(self, step, system, registry, for_step_dir: str,
+                      chain_prev: bool = False) -> Dict[str, str]:
         """Pre-check declared inputs; raise InputError listing missing files."""
         missing = []
         hashes = {}
         optional = set(step.optional_inputs)
-        for logical in step.resolve_inputs(system, registry):
+        if step.chain_inputs:
+            inputs = step.resolve_inputs(system, registry, chain_prev=chain_prev)
+        else:
+            inputs = step.resolve_inputs(system, registry)
+        for logical in inputs:
             path = registry.get(logical)
             if path is None or not os.path.isfile(path):
                 if logical in optional:
@@ -247,7 +266,10 @@ class Runner:
                 try:
                     step = self.steps[spec.name]
                     params = self._effective_params(system, spec)
-                    hashes = self._input_hashes(step, system, registry)
+                    hashes = self._input_hashes(
+                        step, system, registry,
+                        chain_prev=self._chain_prev(spec),
+                    )
                     mdp_info = step.mdp_signature(
                         params,
                         self.workflow.resolve_mdp_dir(self._builtin_mdp_dir()),
@@ -310,7 +332,10 @@ class Runner:
                 return
 
             try:
-                input_hashes = self._check_inputs(step, system, registry, step_dir)
+                input_hashes = self._check_inputs(
+                    step, system, registry, step_dir,
+                    chain_prev=self._chain_prev(spec),
+                )
             except InputError as exc:
                 st["status"] = "failed"
                 st["error"] = str(exc)
@@ -367,6 +392,7 @@ class Runner:
                 registry,
                 self.workflow.resolve_mdp_dir(self._builtin_mdp_dir()),
                 choice_answer=st.get("choice_answer"),
+                chain_prev=self._chain_prev(spec),
             )
             started = time.time()
             try:

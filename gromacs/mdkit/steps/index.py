@@ -11,9 +11,12 @@ class IndexStep(Step):
     name = "index"
     version = "1.0"
     description = "生成自定义索引（每配体独立组，供校正与分析使用）"
+    # 透传步骤：当前实现是纯 Python 生成索引，没有 gmx 命令，
+    # extra_args 被接受但暂无可附加的命令；若后续引入 make_ndx 会自动透传。
+    passthrough_extra_args = True
     inputs = ["ions_gro", "processed_gro"]
     outputs = [("index_ndx", "{system}.ndx", False)]
-    param_schema = {}
+    param_schema = {"extra_args": {"type": str, "default": ""}}
 
     def _ion_names(self, ctx):
         ions = ctx.step_params("ions")

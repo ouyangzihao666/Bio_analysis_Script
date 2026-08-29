@@ -301,6 +301,32 @@ def append_atomtypes(itp_path: str, entries: Dict[str, str]) -> None:
         fh.write("\n".join(new_lines) + "\n")
 
 
+def append_posre_includes(itp_path: str, posre_specs: List[Tuple[str, str]]) -> None:
+    """Append ``#ifdef DEFINE / #include "file" / #endif`` blocks to an itp.
+
+    Position restraints must live inside the ligand's ``[ moleculetype ]``
+    section, and GROMACS requires ``[ position_restraints ]`` to come after
+    the bonded sections, so appending at EOF is the safe insertion point.
+    ``posre_specs`` is a list of ``(define_macro, include_target)``; the
+    include target should be an absolute path, because the ligand itp is
+    later copied between step directories and only the define flag decides
+    which restraint level is active.
+    """
+    with open(itp_path, "r", encoding="utf-8", errors="replace") as fh:
+        lines = fh.read().splitlines()
+    out = list(lines)
+    while out and not out[-1].strip():
+        out.pop()
+    for define, target in posre_specs:
+        out.append("")
+        out.append("#ifdef %s" % define)
+        out.append('#include "%s"' % target)
+        out.append("#endif")
+    os.makedirs(os.path.dirname(os.path.abspath(itp_path)), exist_ok=True)
+    with open(itp_path, "w", encoding="utf-8") as fh:
+        fh.write("\n".join(out) + "\n")
+
+
 def count_components(itp_path: str):
     """Count disconnected molecular fragments in an acpype-style itp.
 

@@ -116,6 +116,91 @@ class BenchUnitTests(unittest.TestCase):
             [lig.source_mol_index for lig in reloaded.ligands], [0, 1]
         )
 
+    def test_scheduler_merged_by_step_workflow_args_win(self):
+        systems_path = self.ws.write(
+            "systems.yaml",
+            "work_dir: ./result\n"
+            "slots:\n"
+            '  0: "-ntmpi 1 -ntomp 32 -nb gpu -gpu_id 0 -update gpu"\n'
+            "systems:\n"
+            "  - name: sysX\n"
+            "    protein: {file: inputs/protein_A.pdb}\n"
+            "    slot: 0\n",
+        )
+        workflow_path = self.ws.write(
+            "workflow.yaml",
+            "name: t\n"
+            "steps:\n"
+            "  - step: em\n"
+            "  - step: nvt\n"
+            "  - step: npt\n"
+            "  - step: md\n"
+            "    extra_args: \"-nb cpu -ntomp 16\"\n",
+        )
+        self.ws.add_protein("protein_A.pdb")
+        scheduler = SlotScheduler(
+            workflow_path,
+            systems_path,
+            os.path.join(self.ws.root, "out"),
+        )
+        system = load_systems(systems_path).system_by_name("sysX")
+        slot = {"name": "slot_0", "args": "-ntmpi 1 -ntomp 32 -nb gpu -gpu_id 0 -update gpu"}
+        merged = scheduler._merged_by_step(system, slot)
+        # 步骤自身 extra_args 优先于槽位参数，槽位中未冲突的参数保留
+        self.assertEqual(
+            merged["md"], "-ntmpi 1 -ntomp 16 -nb cpu -gpu_id 0 -update gpu"
+        )
+        # 未指定 extra_args 的步骤：仅槽位参数
+        for step in ("em", "nvt", "npt"):
+            self.assertEqual(
+                merged[step], "-ntmpi 1 -ntomp 32 -nb gpu -gpu_id 0 -update gpu"
+            )
+
+    def test_temp_systems_workflow_extra_args(self):
+        systems_path = self.ws.write(
+            "systems.yaml",
+            "work_dir: ./result\n"
+            "slots:\n"
+            '  0: "-ntmpi 1 -ntomp 32 -gpu_id 0 -update gpu"\n'
+            "systems:\n"
+            "  - name: sysX\n"
+            "    protein: {file: inputs/protein_A.pdb}\n"
+            "    slot: 0\n",
+        )
+        workflow_path = self.ws.write(
+            "workflow.yaml",
+            "name: t\n"
+            "steps:\n"
+            "  - step: em\n"
+            "  - step: nvt\n"
+            "  - step: npt\n"
+            "  - step: md\n"
+            "    extra_args: \"-ntomp 16 -nb cpu\"\n",
+        )
+        self.ws.add_protein("protein_A.pdb")
+        scheduler = SlotScheduler(
+            workflow_path,
+            systems_path,
+            os.path.join(self.ws.root, "out"),
+        )
+        system = load_systems(systems_path).system_by_name("sysX")
+        slot = {"name": "slot_0", "args": "-ntmpi 1 -ntomp 32 -gpu_id 0 -update gpu"}
+        merged = scheduler._merged_by_step(system, slot)
+        tmp = os.path.join(self.ws.root, "tmp_sys.yaml")
+        scheduler._write_temp_systems(system, merged, tmp)
+        import yaml
+
+        with open(tmp, encoding="utf-8") as fh:
+            data = yaml.safe_load(fh)
+        ov = data["systems"][0]["overrides"]
+        # md 步骤保留 workflow 指定的参数；EM 剥离 -update gpu
+        self.assertEqual(
+            ov["md"]["extra_args"], "-ntmpi 1 -ntomp 16 -gpu_id 0 -update gpu -nb cpu"
+        )
+        self.assertEqual(
+            ov["em"]["extra_args"], "-ntmpi 1 -ntomp 32 -gpu_id 0"
+        )
+
 
 class BenchIntegrationTests(unittest.TestCase):
     """End-to-end bench run with fake gmx / nvidia-smi / ligand tools."""

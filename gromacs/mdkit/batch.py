@@ -19,7 +19,7 @@ import time
 import yaml
 
 from mdkit.cliargs import merge_cli_options
-from mdkit.config import load_systems, load_workflow, load_yaml
+from mdkit.config import SIM_STEPS, load_systems, load_workflow, load_yaml
 from mdkit.exceptions import ConfigError
 from mdkit.steps import load_steps
 from mdkit.runner import effective_params
@@ -61,9 +61,34 @@ def slot_gpu(slot) -> str:
     return None
 
 
-def write_temp_systems(workflow, system, merged_extra: str, path: str,
+def _strip_gpu_update(args: str) -> str:
+    """Remove the -update option from an mdrun argument string.
+
+    GPU update (-update gpu) is only supported for the md integrator,
+    so EM (steep/cg) steps must not inherit it from the slot args.
+    """
+    from mdkit.cliargs import parse_options
+
+    opts = [
+        (name, value)
+        for name, value in parse_options(shlex.split(args))
+        if name != "-update"
+    ]
+    flat: list = []
+    for name, value in opts:
+        flat.append(name)
+        if value is not None:
+            flat.append(value)
+    return shlex.join(flat)
+
+
+def write_temp_systems(workflow, system, merged_extra, path: str,
                        extra_overrides: dict = None) -> None:
     """Write a one-system systems.yaml with slot args baked into overrides.
+
+    ``merged_extra`` 可以是单个参数字符串（所有模拟步骤共用），也可以是
+    ``{step_name: args}`` 映射（按步骤合并槽位参数与步骤 extra_args 的结果）；
+    EM 步骤一律剥离 ``-update gpu``（该选项只支持 md 积分器）。
 
     ``extra_overrides`` is an optional ``{step_name: {param: value}}`` map
     merged on top of the system's own overrides (e.g. continue_cpt for
@@ -110,10 +135,17 @@ def write_temp_systems(workflow, system, merged_extra: str, path: str,
             else {"chains": system.protein.chains}
         )
         body = {"protein": protein, "ligands": ligands}
+    merged_by_step = merged_extra if isinstance(merged_extra, dict) else None
     overrides = copy.deepcopy(system.overrides)
-    for step_name in ("em", "nvt", "npt", "md"):
+    for step_name in SIM_STEPS:
         if workflow.step_by_name(step_name):
-            overrides.setdefault(step_name, {})["extra_args"] = merged_extra
+            if merged_by_step is not None:
+                step_extra = merged_by_step.get(step_name, "")
+            else:
+                step_extra = merged_extra
+            if step_name == "em":
+                step_extra = _strip_gpu_update(step_extra)
+            overrides.setdefault(step_name, {})["extra_args"] = step_extra
     for step_name, extra in (extra_overrides or {}).items():
         overrides.setdefault(step_name, {}).update(extra)
     data = {
@@ -130,6 +162,21 @@ def write_temp_systems(workflow, system, merged_extra: str, path: str,
         yaml.safe_dump(data, fh, allow_unicode=True, sort_keys=False)
 
 
+def merged_extra_for_step(workflow, steps, system, step_name: str, slot_args: str) -> str:
+    """Merge a slot template's args with the step's effective extra_args.
+
+    步骤自身的 extra_args（workflow 步骤参数或体系 overrides）放在最后，
+    冲突时优先于槽位参数。
+    """
+    spec = workflow.step_by_name(step_name)
+    if spec is None:
+        raise ConfigError("工作流缺少步骤: %s" % step_name)
+    eff = effective_params(workflow, steps, system, spec)
+    base = eff.get("extra_args") or ""
+    merged = merge_cli_options(shlex.split(slot_args), shlex.split(base))
+    return shlex.join(merged)
+
+
 class SlotScheduler:
     """Runs a set of systems concurrently, one per free slot."""
 
@@ -143,11 +190,15 @@ class SlotScheduler:
         if self.md_spec is None:
             raise ValueError("workflow 中缺少 md 步骤，无法并发运行")
 
-    def _merged_extra(self, system, slot) -> str:
-        eff = effective_params(self.workflow, self.steps, system, self.md_spec)
-        base = eff.get("extra_args") or ""
-        merged = merge_cli_options(shlex.split(base), shlex.split(slot["args"]))
-        return shlex.join(merged)
+    def _merged_by_step(self, system, base_slot) -> dict:
+        """按步骤合并槽位参数与步骤自身 extra_args（步骤参数优先）。"""
+        merged = {}
+        for step_name in SIM_STEPS:
+            if self.workflow.step_by_name(step_name):
+                merged[step_name] = merged_extra_for_step(
+                    self.workflow, self.steps, system, step_name, base_slot["args"]
+                )
+        return merged
 
     def _write_temp_systems(self, system, merged_extra, path) -> None:
         write_temp_systems(self.workflow, system, merged_extra, path)
@@ -158,7 +209,7 @@ class SlotScheduler:
             raise ValueError("体系不存在: %s" % system_name)
         batch_dir = os.path.join(test_dir, ".batch")
         tmp_systems = os.path.join(batch_dir, "%s.yaml" % system_name)
-        merged = self._merged_extra(system, slot)
+        merged = self._merged_by_step(system, slot)
         self._write_temp_systems(system, merged, tmp_systems)
         run_dir = os.path.join(test_dir, system_name)
         console = open(

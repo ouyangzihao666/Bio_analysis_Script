@@ -10,12 +10,16 @@ class SolvateStep(Step):
     name = "solvate"
     version = "1.1"
     description = "gmx solvate 添加溶剂（拓扑副本自包含，模板不被修改）"
+    passthrough_extra_args = True
     inputs = ["box_gro"]
     outputs = [
         ("solv_gro", "{system}_solv.gro", False),
         ("solvated_top", "{system}_solv.top", False),
     ]
-    param_schema = {"solvent": {"type": str, "default": "spc216.gro"}}
+    param_schema = {
+        "solvent": {"type": str, "default": "spc216.gro"},
+        "extra_args": {"type": str, "default": ""},
+    }
     env_requirements = ["gmx"]
 
     def run(self, ctx) -> None:

@@ -149,8 +149,18 @@ def cmd_plan(args, log) -> int:
             step = steps[spec.name]
             params = effective_params(workflow, steps, system, spec)
             step_dir = step_dir_for(workflow, work_dir, system.name, spec)
+            chain_prev = any(
+                s.name == spec.name and s.index != spec.index
+                for s in workflow.steps
+            )
             inputs = {}
-            for logical in step.resolve_inputs(system, registry):
+            if step.chain_inputs:
+                resolved = step.resolve_inputs(
+                    system, registry, chain_prev=chain_prev
+                )
+            else:
+                resolved = step.resolve_inputs(system, registry)
+            for logical in resolved:
                 p = registry.get(logical)
                 if p and os.path.isfile(p):
                     inputs[logical] = p
@@ -190,6 +200,7 @@ def cmd_plan(args, log) -> int:
                     run_dir=work_dir,
                     workflow=workflow,
                     steps=steps,
+                    chain_prev=chain_prev,
                 )
                 for item in step.build_commands(plan_ctx):
                     kind, argv, stdin = item[0], item[1], item[2]

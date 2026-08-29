@@ -13,6 +13,9 @@ from mdkit import sdf as sdf_mod
 from mdkit import gro as gro_mod
 
 
+SIM_STEPS = ("em", "nvt", "npt", "md")
+
+
 def load_yaml(path: str) -> dict:
     """Load a YAML file, raising ConfigError on failure."""
     path = os.path.abspath(path)
@@ -50,6 +53,14 @@ class StepSpec:
         params = raw.get("params", {})
         _require(isinstance(params, dict), "steps[%d].params 必须是映射" % index)
         self.params: Dict[str, Any] = dict(params)
+        extra_args = raw.get("extra_args")
+        if extra_args is not None:
+            _require(
+                isinstance(extra_args, str),
+                "steps[%d].extra_args 必须是字符串" % index,
+            )
+            # 步骤级 extra_args 是 params.extra_args 的快捷写法，优先于 params。
+            self.params["extra_args"] = extra_args
         self.raw = raw
 
     @property

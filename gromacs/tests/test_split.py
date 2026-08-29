@@ -136,8 +136,8 @@ class SplitTests(unittest.TestCase):
         )
         self.assertEqual(code, 0, data)
         steps = data["systems"]["comp"]["steps"]
-        self.assertEqual(steps["split_ligand"]["status"], "done")
-        self.assertEqual(steps["ligand_prep"]["status"], "done")
+        self.assertEqual(steps["03_split_ligand"]["status"], "done")
+        self.assertEqual(steps["05_ligand_prep"]["status"], "done")
         lig_dir = os.path.join(run_dir, "comp", "05_ligand_prep")
         self.assertTrue(os.path.isfile(os.path.join(lig_dir, "molA_GMX.itp")))
         self.assertTrue(os.path.isfile(os.path.join(lig_dir, "molB_GMX.itp")))
@@ -154,7 +154,7 @@ class SplitTests(unittest.TestCase):
         )
         code, data, run_dir = self._run(systems_block)
         self.assertEqual(code, 0)  # 暂停等待选择，run 正常结束
-        st = data["systems"]["comp"]["steps"]["split_ligand"]
+        st = data["systems"]["comp"]["steps"]["03_split_ligand"]
         self.assertEqual(st["status"], "awaiting_input")
         self.assertIn("FME", st["choice"]["question"])
         self.assertEqual(
@@ -166,7 +166,7 @@ class SplitTests(unittest.TestCase):
         cmd_retry(run_dir, "comp", "split_ligand", select="2")
         code2, data2, _ = self._run(systems_block)
         self.assertEqual(code2, 0, data2)
-        st2 = data2["systems"]["comp"]["steps"]["split_ligand"]
+        st2 = data2["systems"]["comp"]["steps"]["03_split_ligand"]
         self.assertEqual(st2["status"], "done")
         self.assertNotIn("choice", st2)
         lig_dir = os.path.join(run_dir, "comp", "05_ligand_prep")
@@ -190,7 +190,7 @@ class SplitTests(unittest.TestCase):
         )
         self.assertEqual(code, 0, data)
         steps = data["systems"]["comp"]["steps"]
-        self.assertEqual(steps["pymol_split_ligand"]["status"], "done")
+        self.assertEqual(steps["03_pymol_split_ligand"]["status"], "done")
         lig_dir = os.path.join(run_dir, "comp", "05_ligand_prep")
         self.assertTrue(os.path.isfile(os.path.join(lig_dir, "FME_GMX.itp")))
 
@@ -241,7 +241,7 @@ class SplitTests(unittest.TestCase):
             "    ligands:\n      - {name: LIG, file: inputs/lig.pdb, charge: 0}\n"
         )
         self.assertEqual(code, 2)
-        st = data["systems"]["comp"]["steps"]["split_ligand"]
+        st = data["systems"]["comp"]["steps"]["03_split_ligand"]
         self.assertEqual(st["status"], "awaiting_input")
         self.assertIn("MODEL", st["note"])
 
@@ -251,7 +251,7 @@ class SplitTests(unittest.TestCase):
             "    ligands: []\n"
         )
         self.assertEqual(code, 2)
-        st = data["systems"]["prot"]["steps"]["split_complex"]
+        st = data["systems"]["prot"]["steps"]["02_split_complex"]
         self.assertEqual(st["status"], "awaiting_input")
         self.assertIn("纯蛋白体系", st["note"])
 
@@ -279,7 +279,7 @@ class SplitTests(unittest.TestCase):
             code = Runner(workflow, cfg, work_dir, log=None).run()
             data = RunState(work_dir).load()
         self.assertEqual(code, 2)
-        st = data["systems"]["comp"]["steps"]["ligand_prep"]
+        st = data["systems"]["comp"]["steps"]["05_ligand_prep"]
         self.assertEqual(st["status"], "failed")
         self.assertIn("WRONG_GMX.itp", st["error"])
 

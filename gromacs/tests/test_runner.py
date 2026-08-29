@@ -86,11 +86,12 @@ steps:
         self.assertEqual(code, 0)
         sys_entry = data["systems"]["protA"]
         self.assertEqual(sys_entry["status"], "done")
-        for name in (
-            "env_check", "protein_prep", "box", "solvate", "ions",
-            "em", "nvt", "npt", "md", "index", "traj_correct",
+        for key in (
+            "01_env_check", "02_protein_prep", "03_box", "04_solvate",
+            "05_ions", "06_em", "07_nvt", "08_npt", "09_md", "10_index",
+            "11_traj_correct",
         ):
-            self.assertEqual(sys_entry["steps"][name]["status"], "done", name)
+            self.assertEqual(sys_entry["steps"][key]["status"], "done", key)
         run_dir = os.path.join(self.ws.root, "result")
         self.assertTrue(
             os.path.isfile(
@@ -115,7 +116,7 @@ steps:
         systems_path = self._one_system()
         code, data = self._run(systems_path)
         self.assertEqual(code, 0)
-        old_sig = data["systems"]["protA"]["steps"]["em"]["signature"]
+        old_sig = data["systems"]["protA"]["steps"]["06_em"]["signature"]
         # Change an em mdp parameter -> signature changes -> rerun.
         self.ws.write(
             "workflow.yaml",
@@ -126,9 +127,9 @@ steps:
         )
         code2, data2 = self._run(systems_path)
         self.assertEqual(code2, 0)
-        new_sig = data2["systems"]["protA"]["steps"]["em"]["signature"]
+        new_sig = data2["systems"]["protA"]["steps"]["06_em"]["signature"]
         self.assertNotEqual(new_sig, old_sig)
-        self.assertEqual(data2["systems"]["protA"]["steps"]["em"]["status"], "done")
+        self.assertEqual(data2["systems"]["protA"]["steps"]["06_em"]["status"], "done")
 
     def test_mdrun_failure_then_retry(self):
         systems_path = self._one_system()
@@ -136,15 +137,15 @@ steps:
             code, data = self._run(systems_path)
         self.assertEqual(code, 2)
         steps = data["systems"]["protA"]["steps"]
-        self.assertEqual(steps["md"]["status"], "failed")
-        self.assertEqual(steps["index"]["status"], "skipped")
+        self.assertEqual(steps["09_md"]["status"], "failed")
+        self.assertEqual(steps["10_index"]["status"], "skipped")
         self.assertEqual(data["systems"]["protA"]["status"], "failed")
         run_dir = os.path.join(self.ws.root, "result")
         cmd_retry(run_dir, "protA", "md")
         code2, data2 = self._run(systems_path)
         self.assertEqual(code2, 0)
         self.assertEqual(data2["systems"]["protA"]["status"], "done")
-        self.assertEqual(data2["systems"]["protA"]["steps"]["md"]["status"], "done")
+        self.assertEqual(data2["systems"]["protA"]["steps"]["09_md"]["status"], "done")
 
     def test_mdrun_live_tee_reports_remaining_time(self):
         systems_path = self._one_system()
@@ -216,13 +217,13 @@ steps:
         # First pass stops at manual_check (awaiting), which is not a failure.
         self.assertEqual(code, 0)
         steps = data["systems"]["protA"]["steps"]
-        self.assertEqual(steps["manual_check"]["status"], "awaiting_input")
+        self.assertEqual(steps["09_manual_check"]["status"], "awaiting_input")
         self.assertEqual(data["systems"]["protA"]["status"], "paused")
         cmd_skip(run_dir, "protA", "manual_check", reason="确认无误")
         code2, data2 = self._run(systems_path)
         self.assertEqual(code2, 0)
-        self.assertEqual(data2["systems"]["protA"]["steps"]["manual_check"]["status"], "skipped")
-        self.assertEqual(data2["systems"]["protA"]["steps"]["md"]["status"], "done")
+        self.assertEqual(data2["systems"]["protA"]["steps"]["09_manual_check"]["status"], "skipped")
+        self.assertEqual(data2["systems"]["protA"]["steps"]["10_md"]["status"], "done")
 
     def test_rollback_and_clean(self):
         systems_path = self._one_system()
@@ -257,6 +258,97 @@ steps:
         self.assertFalse(
             os.path.exists(os.path.join(self.ws.root, "result"))
         )
+
+
+class _FakeRegistry:
+    def require_structure(self, *a, **k):
+        return "inputs/protein_A.pdb"
+
+    def require_top(self, *a, **k):
+        return "fake.top"
+
+    def require(self, *a, **k):
+        return "fake.gro"
+
+    def register_output(self, logical, rel):
+        return rel
+
+
+class _FakeCmd:
+    def __init__(self):
+        self.calls = []
+
+    def run_gmx(self, args, **kw):
+        self.calls.append(args)
+        return 0
+
+    def run(self, argv, **kw):
+        self.calls.append(argv)
+        return 0
+
+
+class StepExtraArgsTests(unittest.TestCase):
+    """步骤级 extra_args：透传步骤附加到 gmx 命令，其余步骤忽略。"""
+
+    def setUp(self):
+        self.ws = TempWorkspace()
+
+    def tearDown(self):
+        self.ws.cleanup()
+
+    def _ctx(self, step, params, cmd):
+        from types import SimpleNamespace
+
+        from mdkit.steps.base import StepContext
+
+        return StepContext(
+            system=SimpleNamespace(name="sysA", has_ligands=False),
+            step=step,
+            params=params,
+            step_dir=self.ws.root,
+            cwd=self.ws.root,
+            registry=_FakeRegistry(),
+            cmd=cmd,
+            log=SimpleNamespace(info=lambda *a, **k: None),
+            mdp_dir="",
+        )
+
+    def test_box_passthrough_extra_args(self):
+        from mdkit.steps.box import BoxStep
+
+        step = BoxStep()
+        cmd = _FakeCmd()
+        ctx = self._ctx(
+            step,
+            {"box_type": "cubic", "box_distance": 1.2, "center": True,
+             "extra_args": "-noc"},
+            cmd,
+        )
+        step.run(ctx)
+        argv = cmd.calls[0]
+        self.assertEqual(argv[0], "editconf")
+        self.assertIn("-noc", argv)
+
+    def test_solvate_passthrough_extra_args(self):
+        from mdkit.steps.solvate import SolvateStep
+
+        step = SolvateStep()
+        cmd = _FakeCmd()
+        ctx = self._ctx(
+            step, {"solvent": "spc216.gro", "extra_args": "-maxwarn 1"}, cmd
+        )
+        step.exec_commands(ctx)
+        argv = cmd.calls[0]
+        self.assertEqual(argv[0], "solvate")
+        self.assertEqual(argv[-2:], ["-maxwarn", "1"])
+
+    def test_ignore_step_accepts_extra_args(self):
+        from mdkit.steps.env_check import EnvCheckStep
+
+        validated = EnvCheckStep().validate_params(
+            {"tools": [], "extra_args": "-ignored"}
+        )
+        self.assertNotIn("extra_args", validated)
 
 
 if __name__ == "__main__":

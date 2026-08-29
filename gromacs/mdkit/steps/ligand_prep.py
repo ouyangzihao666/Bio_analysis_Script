@@ -9,22 +9,32 @@ from __future__ import annotations
 
 import glob
 import os
+import re
 import shutil
 
 from mdkit import mol2, topology
-from mdkit.exceptions import StepError
+from mdkit.exceptions import ConfigError, StepError
 from mdkit.steps.base import Step
+
+
+DEFAULT_POSRE_LEVELS = {}
+
+_POSRE_DEFINE_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
 
 class LigandPrepStep(Step):
     name = "ligand_prep"
-    version = "2.0"
+    version = "2.2"
     description = "配体加氢、电荷计算与 GROMACS 拓扑生成（GAFF2/手动）"
     inputs = []
     outputs = []
     param_schema = {
         "ligand_force_field": {"type": str, "default": "gaff2"},
         "charge_method": {"type": str, "default": "bcc"},
+        # 配体位置限制等级：define 宏名 -> 力常数 kJ/mol/nm²。
+        # 由 workflow 声明（mdp_overrides 里的 -D 宏必须与键一致），
+        # 不声明和置空 {} 则完全不生成 posre。
+        "posre_levels": {"type": dict, "default": dict(DEFAULT_POSRE_LEVELS)},
     }
     env_requirements = ["obabel", "antechamber", "parmchk2", "acpype"]
 
@@ -64,6 +74,76 @@ class LigandPrepStep(Step):
                 self._auto(ctx, ligand)
             ctx.log.info("配体 %s 预处理完成", ligand.name)
 
+    def _add_posre(self, ctx, ligand, itp_path, gro_path) -> None:
+        """生成重原子位置限制（1000/100/10）并注入 itp 条件包含。
+
+        等级由 workflow 参数 ``posre_levels``（define 宏名 -> 力常数）
+        决定，mdp 里的 ``-DPOSRES_LIG_*`` 开关激活对应等级；
+        生产 MD 不定义任何开关即为自由态。
+        注入块放在 itp 末尾（[ position_restraints ] 必须位于键合项之后）。
+        """
+        levels = self._validated_posre_levels(ctx)
+        if not levels:
+            return
+        heavy = ctx.path("%s_heavy.ndx" % ligand.name)
+        ctx.run_gmx(
+            ["select", "-s", gro_path, "-on", heavy, "-select", 'not name "H*"']
+        )
+        specs = []
+        for define, fc in levels.items():
+            fc_tag = "%g" % fc
+            rel = "posre_%s_%s.itp" % (ligand.gmx_name, fc_tag)
+            ctx.run_gmx(
+                [
+                    "genrestr",
+                    "-f",
+                    gro_path,
+                    "-n",
+                    heavy,
+                    "-o",
+                    ctx.path(rel),
+                    "-fc",
+                    fc_tag,
+                    fc_tag,
+                    fc_tag,
+                ],
+                stdin_text="0\n",
+            )
+            ctx.register_output(
+                "ligand_posre_%s:%s" % (fc_tag, ligand.name), rel
+            )
+            specs.append((define, os.path.join(ctx.step_dir, rel)))
+        topology.append_posre_includes(itp_path, specs)
+        ctx.remove_temp("%s_heavy.ndx" % ligand.name)
+
+    def _validated_posre_levels(self, ctx) -> dict:
+        """校验 workflow 传入的 posre_levels 并返回有序的 {宏名: 力常数}。"""
+        levels = dict(ctx.params.get("posre_levels") or {})
+        seen_tags = set()
+        for define, fc in levels.items():
+            if not _POSRE_DEFINE_RE.match(define):
+                raise ConfigError(
+                    "posre_levels 宏名不合法（需为 C 预处理宏）: %r" % define
+                )
+            try:
+                fc_val = float(fc)
+            except (TypeError, ValueError):
+                raise ConfigError(
+                    "posre_levels %s 的力常数不合法: %r" % (define, fc)
+                )
+            if fc_val <= 0:
+                raise ConfigError(
+                    "posre_levels %s 的力常数必须为正: %r" % (define, fc)
+                )
+            tag = "%g" % fc_val
+            if tag in seen_tags:
+                raise ConfigError(
+                    "posre_levels 力常数重复（posre 文件名冲突）: %s" % fc
+                )
+            seen_tags.add(tag)
+            levels[define] = fc_val
+        return levels
+
     def _manual(self, ctx, ligand) -> None:
         itp = ctx.register_output(
             "ligand_itp:%s" % ligand.name, "%s_GMX.itp" % ligand.name
@@ -74,6 +154,7 @@ class LigandPrepStep(Step):
         shutil.copyfile(ligand.itp_file, itp)
         shutil.copyfile(ligand.gro_file, gr)
         topology.rename_molecule(itp, gr, ligand.gmx_name)
+        self._add_posre(ctx, ligand, itp, gr)
 
     def _auto(self, ctx, ligand) -> None:
         src = (
@@ -158,6 +239,7 @@ class LigandPrepStep(Step):
         shutil.copyfile(src_itp, itp)
         shutil.copyfile(src_gro, gr)
         topology.rename_molecule(itp, gr, ligand.gmx_name)
+        self._add_posre(ctx, ligand, itp, gr)
         ctx.remove_temp("%s.acpype" % ligand.gmx_name)
         ctx.remove_temp("%s_H.sdf" % ligand.name)
         ctx.remove_temp("%s.mol2" % ligand.name)
@@ -206,6 +288,49 @@ class LigandPrepStep(Step):
                 )
             )
             cmds.append(("cmd", ["acpype", "-i", mol2_out], None))
+            levels = self._validated_posre_levels(ctx)
+            if levels:
+                heavy = ctx.path("%s_heavy.ndx" % ligand.name)
+                lig_gro = ctx.path("%s_GMX.gro" % ligand.name)
+                cmds.append(
+                    (
+                        "gmx",
+                        [
+                            "select",
+                            "-s",
+                            lig_gro,
+                            "-on",
+                            heavy,
+                            "-select",
+                            'not name "H*"',
+                        ],
+                        None,
+                    )
+                )
+                for define, fc in levels.items():
+                    fc_tag = "%g" % fc
+                    cmds.append(
+                        (
+                            "gmx",
+                            [
+                                "genrestr",
+                                "-f",
+                                lig_gro,
+                                "-n",
+                                heavy,
+                                "-o",
+                                ctx.path(
+                                    "posre_%s_%s.itp"
+                                    % (ligand.gmx_name, fc_tag)
+                                ),
+                                "-fc",
+                                fc_tag,
+                                fc_tag,
+                                fc_tag,
+                            ],
+                            "0\n",
+                        )
+                    )
         return cmds
 
 

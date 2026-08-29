@@ -5,14 +5,16 @@ from __future__ import annotations
 import glob
 import json
 import os
+import signal
 import subprocess
 import sys
 import time
 import unittest
 
-from mdkit.config import ConfigError, load_systems
+from mdkit.config import ConfigError, load_systems, load_workflow
 from mdkit.exceptions import RunError
 from mdkit.queue import Queue, QueueLock
+from mdkit.steps import load_steps
 from mdkit.watch import Watch
 
 from tests.helpers import TempWorkspace, make_fake_gmx, with_fake_path
@@ -180,6 +182,46 @@ class CtlUnitTests(unittest.TestCase):
         w.spawned = {"a": {"template": 0}, "b": {"template": 1}}
         self.assertEqual(w._least_loaded([]), 0)
 
+    def test_watch_merged_by_step(self):
+        systems = self.ws.write(
+            "systems.yaml",
+            "slots:\n"
+            '  0: "-ntmpi 1 -ntomp 32 -nb gpu -gpu_id 0"\n'
+            "systems:\n"
+            "  - name: a\n"
+            "    protein: {file: inputs/protein_A.pdb}\n"
+            "    slot: 0\n",
+        )
+        wf = self.ws.write(
+            "workflow.yaml",
+            "name: w\n"
+            "mdp_dir: %s\n"
+            "steps:\n"
+            "  - step: em\n"
+            "  - step: nvt\n"
+            "  - step: npt\n"
+            "  - step: md\n"
+            "    extra_args: \"-nb cpu\"\n" % MDP,
+        )
+        self.ws.add_protein("protein_A.pdb")
+        w = Watch.__new__(Watch)
+        w.slots = [
+            {"index": 0, "args": "-ntmpi 1 -ntomp 32 -nb gpu -gpu_id 0"},
+        ]
+        w.workflow = load_workflow(wf)
+        w.steps = load_steps(w.workflow.resolve_steps_dir())
+        w.systems_cfg = load_systems(systems)
+        merged = w._merged_by_step({"name": "a"}, 0)
+        # md 步骤的 extra_args 优先：-nb cpu 覆盖槽位的 -nb gpu，gpu_id 保留
+        self.assertEqual(
+            merged["md"], "-ntmpi 1 -ntomp 32 -nb cpu -gpu_id 0"
+        )
+        # 未指定 extra_args 的步骤：仅槽位参数
+        for step in ("em", "nvt", "npt"):
+            self.assertEqual(
+                merged[step], "-ntmpi 1 -ntomp 32 -nb gpu -gpu_id 0"
+            )
+
     def test_lock_holder_pid(self):
         from mdkit.ctl import _lock_holder_pid
 
@@ -214,7 +256,7 @@ class CtlUnitTests(unittest.TestCase):
         self.assertIsNone(_lock_holder_pid(lock_path))
 
     def test_kill_run_processes(self):
-        from mdkit.ctl import _kill_run_processes, _lock_holder_pid
+        from mdkit.ctl import _signal_run_processes, _lock_holder_pid
 
         run_dir = os.path.join(self.ws.root, "runA")
         os.makedirs(run_dir, exist_ok=True)
@@ -241,8 +283,9 @@ class CtlUnitTests(unittest.TestCase):
                 if _lock_holder_pid(lock_path) == holder.pid:
                     break
                 time.sleep(0.05)
-            killed = _kill_run_processes(
-                {"runA": {"status": "running", "run_dir": run_dir}}
+            killed = _signal_run_processes(
+                {"runA": {"status": "running", "run_dir": run_dir}},
+                signal.SIGTERM,
             )
             self.assertEqual(killed, ["runA"])
             holder.wait(timeout=10)
@@ -451,7 +494,7 @@ class WatchIntegrationTests(unittest.TestCase):
                     rs_path = os.path.join(self.outbase, "protA", "run_status.json")
                     if os.path.isfile(rs_path):
                         rs = _load_json(rs_path)
-                        if rs["systems"]["protA"]["steps"]["md"]["status"] == "running":
+                        if rs["systems"]["protA"]["steps"]["09_md"]["status"] == "running":
                             break
                 time.sleep(0.3)
             r = _run_cli(env, "ctl", "exec", "stop", "-q", self.qp)
@@ -482,15 +525,14 @@ class WatchIntegrationTests(unittest.TestCase):
                     rs_path = os.path.join(self.outbase, "protA", "run_status.json")
                     if os.path.isfile(rs_path):
                         rs = _load_json(rs_path)
-                        if rs["systems"]["protA"]["steps"]["md"]["status"] == "running":
+                        if rs["systems"]["protA"]["steps"]["09_md"]["status"] == "running":
                             break
                 time.sleep(0.3)
-            r1 = _run_cli(env, "ctl", "exec", "stop", "-q", self.qp)
+            # 强制终止：--force 直接 SIGKILL mdrun，不保存 checkpoint
+            r1 = _run_cli(env, "ctl", "exec", "stop", "--force", "-q", self.qp)
             self.assertEqual(r1.returncode, 0, r1.stderr)
-            # 第二次 stop 为强制终止：应杀死 mdrun 子进程并让 watch 收尾退出
-            r2 = _run_cli(env, "ctl", "exec", "stop", "-q", self.qp)
-            self.assertEqual(r2.returncode, 0, r2.stderr)
-            self.assertIn("killed", r2.stdout)
+            self.assertIn("'mode': 'force'", r1.stdout)
+            self.assertIn("'signaled': ['protA']", r1.stdout)
             rc = proc.wait(timeout=60)
         finally:
             fh.close()
@@ -530,7 +572,7 @@ class WatchIntegrationTests(unittest.TestCase):
                 rs_path = os.path.join(self.outbase, "protA", "run_status.json")
                 if os.path.isfile(rs_path):
                     rs = _load_json(rs_path)
-                    if rs["systems"]["protA"]["steps"]["md"]["status"] == "running":
+                    if rs["systems"]["protA"]["steps"]["09_md"]["status"] == "running":
                         break
                 time.sleep(0.3)
             r = _run_cli(env, "ctl", "retry", "-q", self.qp, "protA")
@@ -548,7 +590,7 @@ class WatchIntegrationTests(unittest.TestCase):
         )
         self.assertEqual(len(resume), 1)
         rs = _load_json(os.path.join(self.outbase, "protA", "run_status.json"))
-        md_cmds = rs["systems"]["protA"]["steps"]["md"].get("commands") or []
+        md_cmds = rs["systems"]["protA"]["steps"]["09_md"].get("commands") or []
         self.assertTrue(
             any("-cpi" in c for c in md_cmds),
             "第二次运行应带 -cpi 续跑: %s" % md_cmds,

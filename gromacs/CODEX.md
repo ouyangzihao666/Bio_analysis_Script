@@ -101,6 +101,15 @@ mdkit ctl exec stop -q ./batch/queue.json
 （`0: "-ntmpi 1 -ntomp 32 -gpu_id 0"`，缺省单模板空参数），`concurrency` 为并发上限
 （默认 = 模板数，可大于模板数，同一模板承载多个并发 job，需用户用 pinoffset 错开）；
 每体系 `slot: N` 为显式绑定（缺省任意空闲模板，未绑定取占用最少模板）。
+步骤级额外参数在 `workflow.yaml` 中指定：步骤级 `extra_args` 或
+`params.extra_args`（步骤级优先）。未指定则该步骤无额外参数，指定则附加到
+该步骤的命令。额外参数先传给步骤，由步骤决定处理方式：透传步骤
+（box/solvate/em/nvt/npt/md/index/traj_correct）原样附加到其 gmx 命令
+（em/nvt/npt/md 附加到 mdrun，index 当前为纯 Python 实现、暂无命令可附加），
+其余步骤（env_check/protein_prep/ligand_prep/分析等）接受但忽略。
+并发模式下步骤自身 extra_args 优先于槽位参数（冲突时步骤参数生效），
+未指定 extra_args 的模拟步骤仍使用体系槽位参数。EM 步骤始终剥离
+`-update gpu`（该选项只支持 md 积分器）。
 
 干预语义：对正在运行的体系，`ctl retry` 默认由 watch 发 SIGTERM 优雅中断（mdrun 写
 checkpoint），应用干预后以 `-cpi` **从中断点续跑**；`ctl retry --force`（或 `ctl force`）
