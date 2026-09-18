@@ -32,8 +32,8 @@ class CommandRunner:
             except (ProcessLookupError, PermissionError):
                 try:
                     self._current_proc.terminate()
-                except Exception:
-                    pass
+                except Exception as exc:
+                    self.log.debug("终止子进程失败（忽略）: %s", exc)
 
     @staticmethod
     def quote(argv: List[str]) -> str:
@@ -106,14 +106,14 @@ class CommandRunner:
                         if tee_fh is not None:
                             tee_fh.write(chunk)
                             tee_fh.flush()
-                except Exception:
-                    pass
+                except Exception as exc:
+                    self.log.debug("读取子进程输出失败（忽略）: %s", exc)
                 finally:
                     if tee_fh is not None:
                         try:
                             tee_fh.close()
-                        except Exception:
-                            pass
+                        except Exception as exc:
+                            self.log.debug("关闭 tee 文件失败（忽略）: %s", exc)
 
             thread = threading.Thread(target=reader, daemon=True)
             thread.start()
@@ -124,8 +124,8 @@ class CommandRunner:
                 self.interrupt()
                 try:
                     proc.wait(timeout=5)
-                except Exception:
-                    pass
+                except Exception as exc:
+                    self.log.debug("超时后等待子进程退出失败（忽略）: %s", exc)
             thread.join(timeout=5)
         except OSError as exc:
             self._current_proc = None
@@ -140,8 +140,8 @@ class CommandRunner:
                     if stream is not None:
                         try:
                             stream.close()
-                        except Exception:
-                            pass
+                        except Exception as exc:
+                            self.log.debug("关闭子进程流失败（忽略）: %s", exc)
         output_tail = _tail(b"".join(tail))
         self.log.debug("CMD output tail:\n%s", output_tail)
         if timed_out:

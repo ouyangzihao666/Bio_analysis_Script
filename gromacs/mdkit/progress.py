@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import logging
 import os
 import re
+
+_log = logging.getLogger("mdkit")
 
 _TAIL_BYTES = 4 * 1024
 
@@ -28,21 +31,13 @@ def _read_tail(path: str, max_bytes: int = _TAIL_BYTES) -> str:
         return ""
 
 
-def load_run_workflow(data: dict):
-    """Workflow object recorded in a run_status.json, or None."""
-    wf_path = (data.get("run") or {}).get("workflow")
-    if not wf_path or not os.path.isfile(wf_path):
-        return None
-    try:
-        from mdkit.config import load_workflow
-
-        return load_workflow(wf_path)
-    except Exception:
-        return None
-
-
 def step_progress(workflow, run_dir: str, system_name: str, step_name: str):
-    """Current mdrun step/time from the live log, plus nsteps for a percentage."""
+    """Current mdrun step/time from the live log, plus nsteps for a percentage.
+
+    只读取日志做展示，任何意外都不应让 status 失败；但内部只捕
+    ``OSError``/``ValueError``，其余异常记录日志后返回 None，避免
+    「静默返回 None」把真实错误藏起来（排查进度问题时会误导）。
+    """
     try:
         from mdkit.runner import step_dir_for
 
@@ -108,11 +103,14 @@ def step_progress(workflow, run_dir: str, system_name: str, step_name: str):
         ):
             p = os.path.join(step_dir, ".stage", name)
             if os.path.isfile(p):
-                with open(p, "r", encoding="utf-8", errors="replace") as fh:
-                    for line in fh:
-                        m = re.match(r"^\s*nsteps\s*=\s*(\d+)", line)
-                        if m:
-                            nsteps = int(m.group(1))
+                try:
+                    with open(p, "r", encoding="utf-8", errors="replace") as fh:
+                        for line in fh:
+                            m = re.match(r"^\s*nsteps\s*=\s*(\d+)", line)
+                            if m:
+                                nsteps = int(m.group(1))
+                except OSError as exc:
+                    _log.debug("读取 mdp 失败（忽略）: %s", exc)
                 if nsteps:
                     break
         percent = (100.0 * last[0] / nsteps) if nsteps else None
@@ -123,5 +121,9 @@ def step_progress(workflow, run_dir: str, system_name: str, step_name: str):
             "percent": percent,
             "remaining": remaining,
         }
-    except Exception:
+    except (OSError, ValueError) as exc:
+        _log.debug("解析 mdrun 进度失败（忽略）: %s", exc)
+        return None
+    except Exception as exc:
+        _log.warning("解析 mdrun 进度时出现意外错误: %s", exc, exc_info=True)
         return None

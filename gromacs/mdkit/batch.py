@@ -10,6 +10,7 @@ and injects the result into each system's md step before spawning
 from __future__ import annotations
 
 import copy
+import logging
 import os
 import shlex
 import subprocess
@@ -23,6 +24,9 @@ from mdkit.config import SIM_STEPS, load_systems, load_workflow, load_yaml
 from mdkit.exceptions import ConfigError
 from mdkit.steps import load_steps
 from mdkit.runner import effective_params
+
+
+_log = logging.getLogger("mdkit")
 
 
 MDKIT_SCRIPT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "mdkit")
@@ -288,8 +292,8 @@ class SlotScheduler:
                 slot_free.append(running[name]["slot"])
                 try:
                     running[name]["console"].close()
-                except Exception:
-                    pass
+                except Exception as exc:
+                    _log.debug("关闭 console 日志失败（忽略）: %s", exc)
                 del running[name]
             if tick:
                 tick(running)

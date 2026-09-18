@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import shlex
 import shutil
@@ -13,6 +14,9 @@ from mdkit.batch import SlotScheduler, parse_slots, slot_gpu
 from mdkit.config import load_yaml
 from mdkit.exceptions import ConfigError
 from mdkit.progress import step_progress
+
+
+_log = logging.getLogger("mdkit")
 
 
 DEFAULT_WINDOW = (3000.0, 7000.0)  # ps (3-7 ns)
@@ -82,8 +86,8 @@ def sample_gpu() -> dict:
                     "util": _to_float(parts[1]),
                     "mem_mib": _to_float(parts[2]),
                 }
-    except Exception:
-        pass
+    except Exception as exc:
+        _log.debug("nvidia-smi 采样失败（忽略）: %s", exc)
     return out
 
 
@@ -106,8 +110,8 @@ def sample_cpu(mdrun_pid) -> dict:
     try:
         with open("/proc/loadavg") as fh:
             loadavg = fh.read().strip().split()[0]
-    except Exception:
-        pass
+    except Exception as exc:
+        _log.debug("读取 /proc/loadavg 失败（忽略）: %s", exc)
     return {"cpu_pct": cpu, "loadavg": loadavg}
 
 

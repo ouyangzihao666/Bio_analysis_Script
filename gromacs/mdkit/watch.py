@@ -176,8 +176,8 @@ class Watch:
         except (ProcessLookupError, PermissionError, OSError):
             try:
                 info["proc"].terminate()
-            except Exception:
-                pass
+            except Exception as exc:
+                self._log("终止子进程失败（忽略）: %s", exc)
 
     def _kill_children(self, sig: int) -> None:
         for info in list(self.spawned.values()):
@@ -524,8 +524,8 @@ class Watch:
                 del self.spawned[name]
                 try:
                     info["console"].close()
-                except Exception:
-                    pass
+                except Exception as exc:
+                    self._log("关闭 console 日志失败（忽略）: %s", exc)
                 if self.single_mode:
                     continue
                 item = self._item(items, name)
@@ -590,8 +590,8 @@ class Watch:
         for info in list(self.spawned.values()):
             try:
                 info["console"].close()
-            except Exception:
-                pass
+            except Exception as exc:
+                self._log("关闭 console 日志失败（忽略）: %s", exc)
         self.spawned.clear()
 
 

@@ -10,12 +10,16 @@ from __future__ import annotations
 
 import fcntl
 import json
+import logging
 import os
-import tempfile
 import time
 from typing import Callable, Optional
 
 from mdkit.exceptions import ConfigError, RunError
+from mdkit.io import atomic_write_json
+
+
+_log = logging.getLogger("mdkit")
 
 
 QUEUE_FILE = "queue.json"
@@ -43,8 +47,8 @@ class QueueLock:
                 if time.time() >= deadline:
                     try:
                         self._fh.close()
-                    except Exception:
-                        pass
+                    except Exception as exc:
+                        _log.debug("关闭锁文件失败（忽略）: %s", exc)
                     self._fh = None
                     raise RunError(
                         "队列已被其他进程锁定: %s" % self.path
@@ -58,24 +62,6 @@ class QueueLock:
             finally:
                 self._fh.close()
                 self._fh = None
-
-
-def atomic_write_json(path: str, data: dict) -> None:
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    fd, tmp = tempfile.mkstemp(prefix=".queue_", dir=os.path.dirname(path))
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            # 不排序：queue.json 的 items 顺序必须与输入 systems 文件一致，
-            # 新增体系按 ctl queue add 顺序追加。
-            json.dump(data, fh, ensure_ascii=False, indent=2)
-            fh.write("\n")
-        os.replace(tmp, path)
-    except BaseException:
-        try:
-            os.unlink(tmp)
-        except OSError:
-            pass
-        raise
 
 
 def new_item(name: str, slot: Optional[int], run_dir: str) -> dict:
@@ -118,7 +104,7 @@ class Queue:
         return data
 
     def save(self, data: dict) -> None:
-        atomic_write_json(self.path, data)
+        atomic_write_json(self.path, data, prefix=".queue_")
 
     def locked(self, fn: Callable[[dict], dict], timeout: float = 0.0) -> dict:
         """Run fn(data) under the queue lock and persist the result."""

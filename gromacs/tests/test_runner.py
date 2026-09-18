@@ -15,7 +15,14 @@ from unittest.mock import patch
 from mdkit.config import load_systems, load_workflow
 from mdkit.monitor import RunState
 from mdkit.progress import step_progress
-from mdkit.runner import Runner, cmd_clean, cmd_retry, cmd_skip
+from mdkit.runner import (
+    Runner,
+    _key_name,
+    _resolve_step_key,
+    cmd_clean,
+    cmd_retry,
+    cmd_skip,
+)
 
 from tests.helpers import TempWorkspace, make_fake_gmx, with_fake_path
 
@@ -382,6 +389,28 @@ class _FakeCmd:
     def run(self, argv, **kw):
         self.calls.append(argv)
         return 0
+
+
+class StepKeyResolutionTests(unittest.TestCase):
+    """步骤键解析：两位与三位编号都要能按名称 / 名称#N 定位。"""
+
+    def test_key_name_strips_numeric_prefix(self):
+        self.assertEqual(_key_name("08_em"), "em")
+        self.assertEqual(_key_name("100_em"), "em")
+        self.assertEqual(_key_name("em"), "em")
+        # 名称本身含下划线但前缀不是数字：原样返回
+        self.assertEqual(_key_name("manual_check"), "manual_check")
+
+    def test_resolve_by_name_and_occurrence(self):
+        steps = {"%02d_em" % i: {} for i in range(1, 100)}
+        steps["100_em"] = {}
+        steps["101_em"] = {}
+        self.assertEqual(_resolve_step_key(steps, "em"), "01_em")
+        self.assertEqual(_resolve_step_key(steps, "em#2"), "02_em")
+        # 三位数编号：此前 key[:2].isdigit() 判断会失效
+        self.assertEqual(_resolve_step_key(steps, "em#101"), "101_em")
+        self.assertEqual(_resolve_step_key(steps, "101_em"), "101_em")
+        self.assertIsNone(_resolve_step_key(steps, "em#102"))
 
 
 class StepExtraArgsTests(unittest.TestCase):

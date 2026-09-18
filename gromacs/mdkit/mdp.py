@@ -47,25 +47,30 @@ def render_mdp(template_path: str, overrides: Optional[dict], out_path: str) -> 
     """Render a template plus overrides into ``out_path``.
 
     Returns metadata dict: {template, template_sha256, overrides}.
-    Never modifies the template itself.
+    ``overrides`` reports every requested override that ended up in the
+    rendered file, whether it replaced an existing template line or was
+    appended. Never modifies the template itself.
     """
     with open(template_path, "r", encoding="utf-8") as fh:
         text = fh.read()
     lines = text.splitlines()
-    overrides = dict(overrides or {})
+    pending = dict(overrides or {})
+    applied = {}
     new_lines = []
     for line in lines:
         m = _KEY_LINE.match(line)
-        if m and m.group(1) in overrides:
+        if m and m.group(1) in pending:
             key = m.group(1)
+            value = _format_value(pending.pop(key))
+            applied[key] = value
             indent = line[: m.start()]
-            new_lines.append(
-                "%s%s = %s" % (indent, key, _format_value(overrides.pop(key)))
-            )
+            new_lines.append("%s%s = %s" % (indent, key, value))
         else:
             new_lines.append(line)
-    for key, value in overrides.items():
-        new_lines.append("%s = %s" % (key, _format_value(value)))
+    for key, value in pending.items():
+        rendered_value = _format_value(value)
+        applied[key] = rendered_value
+        new_lines.append("%s = %s" % (key, rendered_value))
     rendered = "\n".join(new_lines) + "\n"
     os.makedirs(os.path.dirname(os.path.abspath(out_path)), exist_ok=True)
     with open(out_path, "w", encoding="utf-8") as fh:
@@ -73,5 +78,5 @@ def render_mdp(template_path: str, overrides: Optional[dict], out_path: str) -> 
     return {
         "template": os.path.abspath(template_path),
         "template_sha256": sha256_text(text),
-        "overrides": {k: _format_value(v) for k, v in overrides.items()},
+        "overrides": applied,
     }

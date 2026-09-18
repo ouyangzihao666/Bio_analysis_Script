@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import os
 from typing import Any, Dict, List, Optional
 
@@ -11,6 +12,9 @@ from mdkit.exceptions import ConfigError
 from mdkit import mol2 as mol2_mod
 from mdkit import sdf as sdf_mod
 from mdkit import gro as gro_mod
+
+
+_log = logging.getLogger("mdkit")
 
 
 SIM_STEPS = ("em", "nvt", "npt", "md")
@@ -698,6 +702,22 @@ def _build_complex_ligands(complex_cfg: dict, base_dir: str) -> List[Ligand]:
             lig.chain = rec["chain"]
             ligands.append(lig)
     return ligands
+
+
+def workflow_from_run_data(data: dict):
+    """Workflow recorded in a run_status.json, or None.
+
+    读不到（路径缺失/文件被删/配置已损坏）时返回 None 而不是抛错：
+    调用方（status/report/retry）只是想让展示更完整，不应因此失败。
+    """
+    wf_path = (data.get("run") or {}).get("workflow")
+    if not wf_path or not os.path.isfile(wf_path):
+        return None
+    try:
+        return load_workflow(wf_path)
+    except Exception as exc:
+        _log.debug("读取 run 记录的 workflow 失败（忽略）: %s", exc)
+        return None
 
 
 def load_workflow(path: str) -> WorkflowConfig:

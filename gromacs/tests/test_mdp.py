@@ -54,6 +54,24 @@ class MdpTests(unittest.TestCase):
         self.assertEqual(info["template"], os.path.abspath(self.tpl))
         self.assertTrue(info["template_sha256"])
 
+    def test_metadata_reports_matched_overrides(self):
+        """命中模板行的覆盖也必须出现在元数据里（此前被 pop 吃掉）。"""
+        out = os.path.join(self.ws.root, "out", "nvt.mdp")
+        info = render_mdp(
+            self.tpl,
+            {"nsteps": 10000, "tcoupl": "V-rescale", "gen_vel": True},
+            out,
+        )
+        self.assertEqual(
+            info["overrides"],
+            {"nsteps": "10000", "tcoupl": "V-rescale", "gen_vel": "yes"},
+        )
+
+    def test_metadata_empty_when_no_overrides(self):
+        out = os.path.join(self.ws.root, "out", "nvt.mdp")
+        info = render_mdp(self.tpl, {}, out)
+        self.assertEqual(info["overrides"], {})
+
     def test_render_hash_matches_text(self):
         with open(self.tpl, encoding="utf-8") as fh:
             text = fh.read()

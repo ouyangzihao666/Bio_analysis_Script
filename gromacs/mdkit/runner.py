@@ -9,6 +9,7 @@ import signal
 import time
 from typing import Dict, List, Optional
 
+from mdkit.config import workflow_from_run_data
 from mdkit.exceptions import (
     ChoiceError,
     ConfigError,
@@ -20,7 +21,7 @@ from mdkit.exceptions import (
 from mdkit.gmx import CommandRunner
 from mdkit.monitor import RunLock, RunState, load_or_init_status, new_step_state
 from mdkit.registry import FileRegistry, conventions_with_dirs
-from mdkit.signature import sha256_file, step_signature
+from mdkit.signature import output_record, sha256_file, step_signature
 from mdkit.steps import load_steps
 from mdkit.steps.base import StepContext
 from mdkit.transaction import Transaction
@@ -127,22 +128,7 @@ class Runner:
             system,
             conventions=conventions_with_dirs(self.workflow.dirs),
         )
-        if system.complex is not None:
-            registry.register_source("complex_pdb", system.complex["file"])
-            registry.register_source("protein_pdb", system.complex["file"])
-        else:
-            registry.register_source("protein_pdb", system.protein.chains[0])
-            for i, chain in enumerate(system.protein.chains):
-                registry.register_source("protein_chain:%d" % i, chain)
-        for ligand in system.ligands:
-            registry.register_source("ligand_sdf:%s" % ligand.name, ligand.file)
-            if ligand.method == "manual":
-                registry.register_source(
-                    "ligand_itp_src:%s" % ligand.name, ligand.itp_file
-                )
-                registry.register_source(
-                    "ligand_gro_src:%s" % ligand.name, ligand.gro_file
-                )
+        registry.register_system_sources(system)
         sys_entry = data["systems"].get(system.name, {})
         for spec in self.workflow.steps:
             st = _step_state(sys_entry, spec)
@@ -169,7 +155,7 @@ class Runner:
                 hashes[logical] = sha256_file(path)
         return hashes
 
-    def _check_inputs(self, step, system, registry, for_step_dir: str,
+    def _check_inputs(self, step, system, registry,
                       chain_prev: bool = False) -> Dict[str, str]:
         """Pre-check declared inputs; raise InputError listing missing files."""
         missing = []
@@ -354,7 +340,7 @@ class Runner:
 
             try:
                 input_hashes = self._check_inputs(
-                    step, system, registry, step_dir,
+                    step, system, registry,
                     chain_prev=self._chain_prev(spec),
                 )
             except InputError as exc:
@@ -422,17 +408,7 @@ class Runner:
                 final = tx.commit(outputs_map, optional_map)
                 out_records = {}
                 for logical, path in final.items():
-                    if os.path.isdir(path):
-                        out_records[logical] = {
-                            "path": path,
-                            "sha256": None,
-                            "dir": True,
-                        }
-                    else:
-                        out_records[logical] = {
-                            "path": path,
-                            "sha256": sha256_file(path),
-                        }
+                    out_records[logical] = output_record(path)
                     registry.set(logical, path, producer=spec.name)
                 st["status"] = "done"
                 st["signature"] = signature
@@ -548,14 +524,11 @@ def _now() -> str:
 # ----------------------------------------------------------------------
 
 
-def load_run_data(run_dir: str) -> dict:
-    return RunState(run_dir).load()
-
-
 def _key_name(key: str) -> str:
-    """步骤键（如 08_em）还原为步骤名；旧版纯名称键原样返回。"""
-    if len(key) > 3 and key[:2].isdigit() and key[2] == "_":
-        return key[3:]
+    """步骤键（如 08_em / 100_em）还原为步骤名；旧版纯名称键原样返回。"""
+    prefix, sep, rest = key.partition("_")
+    if sep and rest and prefix.isdigit():
+        return rest
     return key
 
 
@@ -575,19 +548,6 @@ def _resolve_step_key(steps: dict, selector: str) -> Optional[str]:
         if 1 <= n <= len(keys):
             return keys[n - 1]
     return None
-
-
-def _load_wf_for_run(data: dict):
-    """Workflow recorded in a run_status.json, or None."""
-    wf_path = data.get("run", {}).get("workflow")
-    if not wf_path or not os.path.isfile(wf_path):
-        return None
-    try:
-        from mdkit.config import load_workflow
-
-        return load_workflow(wf_path)
-    except Exception:
-        return None
 
 
 def _resolve_gate_ref(gates: dict, selector: str) -> Optional[str]:
@@ -636,21 +596,6 @@ def _step_state(sys_entry: dict, spec) -> dict:
     return st
 
 
-def find_system_step(run_dir: str, system_name: str, step_name: str):
-    data = load_run_data(run_dir)
-    if system_name not in data.get("systems", {}):
-        raise ConfigError("run 中不存在体系: %s" % system_name)
-    sys_entry = data["systems"][system_name]
-    steps = sys_entry.get("steps", {})
-    target = _resolve_step_key(steps, step_name)
-    if target is None:
-        raise ConfigError(
-            "体系 %s 中不存在步骤: %s（可用: %s）"
-            % (system_name, step_name, ", ".join(steps))
-        )
-    return data, sys_entry, steps[target]
-
-
 def cmd_skip(run_dir: str, system_name: str, step_name: str, reason: str = "", outputs=None) -> dict:
     state = RunState(run_dir)
     with _locked(run_dir):
@@ -689,7 +634,7 @@ def cmd_skip(run_dir: str, system_name: str, step_name: str, reason: str = "", o
             path = path if os.path.isabs(path) else os.path.join(run_dir, path)
             if not os.path.isfile(path):
                 raise ConfigError("--output 文件不存在: %s" % path)
-            out_records[logical.strip()] = {"path": os.path.abspath(path), "sha256": sha256_file(path)}
+            out_records[logical.strip()] = output_record(path)
         st["outputs"] = out_records
         st["signature"] = None
         if sys_entry.get("status") in ("paused", "failed"):
@@ -711,7 +656,7 @@ def cmd_retry(
             raise ConfigError("run 中不存在体系: %s" % system_name)
         sys_entry = data["systems"][system_name]
         names = list(sys_entry.get("steps", {}).keys())
-        wf = _load_wf_for_run(data)
+        wf = workflow_from_run_data(data)
         wf_gates = wf.virtual_gates() if wf else []
         spec_by_key = {s.key: s for s in wf.steps if not s.virtual} if wf else {}
         target = _resolve_step_key(sys_entry.get("steps", {}), step_name or names[0])
@@ -808,7 +753,7 @@ def cmd_clean(
                 idx = names.index(from_step)
             else:
                 # 允许以虚拟门作为清理起点：清理门之后的全部步骤。
-                wf = _load_wf_for_run(data)
+                wf = workflow_from_run_data(data)
                 gate_spec = _resolve_gate_spec(
                     wf.virtual_gates() if wf else [], from_step
                 )

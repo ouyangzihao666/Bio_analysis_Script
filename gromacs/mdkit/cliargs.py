@@ -7,15 +7,22 @@ Later occurrences of the same option override earlier ones (last wins).
 
 from __future__ import annotations
 
+import re
 import shlex
 from typing import List, Optional, Tuple
+
+
+# 负数字面量（如 -nt -1、-maxwarn -1）是选项的值而不是新选项，
+# 否则合并后会把游离的 -1 当位置参数传给 gmx。
+_NEGATIVE_NUMBER = re.compile(r"^-\d")
 
 
 def parse_options(argv: List[str]) -> List[Tuple[str, Optional[str]]]:
     """Tokenize args into (option, value) pairs, preserving order.
 
-    ``-flag value`` -> ("-flag", "value"); ``-flag`` (no following non-dash
-    token) -> ("-flag", None). Positional tokens are kept as flags.
+    ``-flag value`` -> ("-flag", "value"); ``-flag`` (no following token
+    that could be a value) -> ("-flag", None). Positional tokens are kept
+    as flags. A negative number (``-1``) counts as a value, not an option.
     """
     opts: List[Tuple[str, Optional[str]]] = []
     i = 0
@@ -24,7 +31,10 @@ def parse_options(argv: List[str]) -> List[Tuple[str, Optional[str]]]:
         if tok.startswith("-") and len(tok) > 1:
             name = tok
             value = None
-            if i + 1 < len(argv) and not argv[i + 1].startswith("-"):
+            if i + 1 < len(argv) and not (
+                argv[i + 1].startswith("-")
+                and not _NEGATIVE_NUMBER.match(argv[i + 1])
+            ):
                 value = argv[i + 1]
                 i += 2
             else:

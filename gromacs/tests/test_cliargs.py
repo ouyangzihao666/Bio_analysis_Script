@@ -40,6 +40,28 @@ class CliArgsTests(unittest.TestCase):
             ["-ntomp", "32", "-ntmpi", "1", "-gpu_id", "0"],
         )
 
+    def test_negative_number_is_a_value(self):
+        """-nt -1 / -maxwarn -1 的负数是值，不是新选项。"""
+        self.assertEqual(parse_options(["-nt", "-1"]), [("-nt", "-1")])
+        self.assertEqual(parse_options(["-maxwarn", "-1"]), [("-maxwarn", "-1")])
+        self.assertEqual(
+            parse_options(["-nt", "-1", "-v"]), [("-nt", "-1"), ("-v", None)]
+        )
+
+    def test_merge_negative_number_last_wins(self):
+        """覆盖负数值选项时不得留下游离的负数（会被 gmx 当位置参数）。"""
+        self.assertEqual(merge_cli_options(["-nt", "-1"], ["-nt", "4"]), ["-nt", "4"])
+        self.assertEqual(
+            merge_cli_options(["-maxwarn", "5"], ["-maxwarn", "-1"]),
+            ["-maxwarn", "-1"],
+        )
+        self.assertEqual(
+            merge_cli_options(
+                ["-ntmpi", "1", "-ntomp", "32", "-gpu_id", "0"], ["-nt", "-1"]
+            ),
+            ["-ntmpi", "1", "-ntomp", "32", "-gpu_id", "0", "-nt", "-1"],
+        )
+
     def test_slot_gpu_ntomp_requires_ntmpi(self):
         self.assertIsNone(slot_missing_ntmpi(""))
         self.assertIsNone(slot_missing_ntmpi("-ntomp 32"))

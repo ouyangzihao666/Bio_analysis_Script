@@ -51,6 +51,29 @@ class FileRegistry:
         self._entries[logical] = os.path.abspath(path)
         self._producers[logical] = producer
 
+    def register_system_sources(self, system) -> None:
+        """Register a system's input structures (protein / complex / ligands).
+
+        Shared by the runner and by ``plan`` so both resolve logical names
+        from exactly the same set of inputs.
+        """
+        if system.complex is not None:
+            self.register_source("complex_pdb", system.complex["file"])
+            self.register_source("protein_pdb", system.complex["file"])
+        else:
+            self.register_source("protein_pdb", system.protein.chains[0])
+            for i, chain in enumerate(system.protein.chains):
+                self.register_source("protein_chain:%d" % i, chain)
+        for ligand in system.ligands:
+            self.register_source("ligand_sdf:%s" % ligand.name, ligand.file)
+            if ligand.method == "manual":
+                self.register_source(
+                    "ligand_itp_src:%s" % ligand.name, ligand.itp_file
+                )
+                self.register_source(
+                    "ligand_gro_src:%s" % ligand.name, ligand.gro_file
+                )
+
     def set(self, logical: str, path: str, producer: Optional[str] = None) -> None:
         self._entries[logical] = os.path.abspath(path)
         if producer:

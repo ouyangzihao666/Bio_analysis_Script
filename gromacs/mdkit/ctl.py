@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import fcntl
-import json
+import logging
 import os
 import signal
 import subprocess
@@ -14,8 +14,9 @@ from typing import List, Optional
 from mdkit.batch import MDKIT_SCRIPT, validate_slots
 from mdkit.config import load_systems, load_workflow
 from mdkit.exceptions import ConfigError
+from mdkit.io import emit
 from mdkit.monitor import RunState
-from mdkit.progress import load_run_workflow, step_progress
+from mdkit.progress import step_progress
 from mdkit.queue import Queue, new_item, run_locked
 from mdkit.runner import (
     cmd_clean,
@@ -25,12 +26,7 @@ from mdkit.runner import (
 )
 
 
-def emit(data, as_json: bool = False):
-    if as_json:
-        # 保持插入顺序（队列/体系顺序与输入 systems 文件一致）
-        print(json.dumps(data, ensure_ascii=False, indent=2))
-    else:
-        print(data)
+_log = logging.getLogger("mdkit")
 
 
 def _load_queue(args) -> Queue:
@@ -155,8 +151,8 @@ def ctl_status(args, log) -> int:
                         g.gate_ref: gates.get(g.gate_ref, "pending")
                         for g in workflow.virtual_gates()
                     }
-            except Exception:
-                pass
+            except Exception as exc:
+                _log.debug("读取 run_status 补充队列状态失败（忽略）: %s", exc)
         rec["next_action"] = _next_action(rec)
         out["items"][name] = rec
     if args.json:

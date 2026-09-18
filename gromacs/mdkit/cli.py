@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import argparse
-import json
 import logging
 import os
 import re
@@ -12,7 +11,12 @@ import tempfile
 
 from mdkit import __version__
 from mdkit import doctor as doctor_mod
-from mdkit.config import ConfigError, load_systems, load_workflow
+from mdkit.config import (
+    ConfigError,
+    load_systems,
+    load_workflow,
+    workflow_from_run_data,
+)
 from mdkit.exceptions import MdkitError
 from mdkit.monitor import RunState
 from mdkit.mdp import render_mdp, resolve_template
@@ -29,7 +33,8 @@ from mdkit.runner import (
 )
 from mdkit.steps import load_steps
 from mdkit.gmx import CommandRunner
-from mdkit.progress import load_run_workflow, step_progress
+from mdkit.io import emit
+from mdkit.progress import step_progress
 from mdkit.steps.base import StepContext
 
 
@@ -62,14 +67,6 @@ def setup_logging(verbose: bool = False, log_path: str = "") -> logging.Logger:
     return logger
 
 
-def emit(data, as_json: bool = False):
-    if as_json:
-        # 保持插入顺序（体系/步骤顺序与输入文件一致）
-        print(json.dumps(data, ensure_ascii=False, indent=2))
-    else:
-        print(data)
-
-
 def _load_pair(args):
     workflow = load_workflow(args.workflow)
     systems_cfg = load_systems(args.systems)
@@ -87,25 +84,6 @@ def _selected(systems_cfg, names):
             raise ConfigError("体系不存在: %s" % name)
         result.append(system)
     return result
-
-
-def _register_sources(registry, system):
-    if system.complex is not None:
-        registry.register_source("complex_pdb", system.complex["file"])
-        registry.register_source("protein_pdb", system.complex["file"])
-    else:
-        registry.register_source("protein_pdb", system.protein.chains[0])
-        for i, chain in enumerate(system.protein.chains):
-            registry.register_source("protein_chain:%d" % i, chain)
-    for ligand in system.ligands:
-        registry.register_source("ligand_sdf:%s" % ligand.name, ligand.file)
-        if ligand.method == "manual":
-            registry.register_source(
-                "ligand_itp_src:%s" % ligand.name, ligand.itp_file
-            )
-            registry.register_source(
-                "ligand_gro_src:%s" % ligand.name, ligand.gro_file
-            )
 
 
 def cmd_doctor(args, log) -> int:
@@ -143,7 +121,7 @@ def cmd_plan(args, log) -> int:
             work_dir, system, conventions=conventions_with_dirs(workflow.dirs)
         )
         registry.preview_mode = True
-        _register_sources(registry, system)
+        registry.register_system_sources(system)
         steps_out = []
         for spec in workflow.steps:
             step = steps[spec.name]
@@ -414,7 +392,7 @@ def _print_grouped_compact(base: str, run_dirs: list, system_filter=None) -> Non
         shown = []
         statuses = []
         for d, data in runs:
-            workflow = _load_run_workflow(data)
+            workflow = workflow_from_run_data(data)
             step_order = workflow.step_keys() if workflow else []
             for name, sys_entry in data.get("systems", {}).items():
                 if system_filter and name not in system_filter:
@@ -471,7 +449,7 @@ def _discover_run_dirs(root: str, maxdepth: int = 4) -> list:
 
 def _print_single_run(data: dict, run_dir: str, system_filter=None, detail: bool = False) -> None:
     systems = data.get("systems", {})
-    workflow = _load_run_workflow(data)
+    workflow = workflow_from_run_data(data)
     step_order = workflow.step_keys() if workflow else []
     shown = []
     for name, sys_entry in systems.items():
@@ -590,12 +568,8 @@ def _compact_detail(sys_entry: dict, workflow, run_dir: str, name: str,
 
 def _workflow_step_order(data: dict):
     """Return workflow step names in execution order (empty if unknown)."""
-    wf = _load_run_workflow(data)
+    wf = workflow_from_run_data(data)
     return wf.step_keys() if wf else []
-
-
-def _load_run_workflow(data: dict):
-    return load_run_workflow(data)
 
 
 def _step_progress(workflow, run_dir: str, system_name: str, step_name: str):
@@ -607,7 +581,7 @@ def _with_progress(data: dict, run_dir: str) -> dict:
     import copy
 
     out = copy.deepcopy(data)
-    workflow = _load_run_workflow(data)
+    workflow = workflow_from_run_data(data)
     if not workflow:
         return out
     for name, sys_entry in out.get("systems", {}).items():

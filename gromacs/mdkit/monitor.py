@@ -4,12 +4,16 @@ from __future__ import annotations
 
 import fcntl
 import json
+import logging
 import os
-import tempfile
 import time
 from typing import Callable, Optional
 
 from mdkit.exceptions import RunError
+from mdkit.io import atomic_write_json
+
+
+_log = logging.getLogger("mdkit")
 
 
 STATUS_FILE = "run_status.json"
@@ -25,16 +29,27 @@ class RunLock:
 
     def acquire(self, timeout: float = 0.0) -> None:
         os.makedirs(os.path.dirname(self.path), exist_ok=True)
-        self._fh = open(self.path, "w")
+        # 用 a+ 而不是 w：w 会立刻截断文件，而锁文件里存的正是持有者
+        # PID。任何一次失败的探测（ctl/watch 都会调用）都会把 PID 抹掉，
+        # 导致 _lock_holder_pid 读不到持有者、ctl exec stop 无法定位
+        # mdrun 进程。写入放到拿到锁之后，探测方不写、不截断。
+        self._fh = open(self.path, "a+")
         deadline = time.time() + timeout
         while True:
             try:
                 fcntl.flock(self._fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                self._fh.seek(0)
+                self._fh.truncate(0)
                 self._fh.write(str(os.getpid()))
                 self._fh.flush()
                 return
             except OSError:
                 if time.time() >= deadline:
+                    try:
+                        self._fh.close()
+                    except Exception as exc:
+                        _log.debug("关闭锁文件失败（忽略）: %s", exc)
+                    self._fh = None
                     raise RunError(
                         "run 目录已被其他进程锁定: %s（lock: %s）"
                         % (os.path.dirname(self.path), self.path)
@@ -48,23 +63,6 @@ class RunLock:
             finally:
                 self._fh.close()
                 self._fh = None
-
-
-def atomic_write_json(path: str, data: dict) -> None:
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    fd, tmp = tempfile.mkstemp(prefix=".status_", dir=os.path.dirname(path))
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            # 不排序：systems/步骤顺序跟随输入 systems 文件（状态/报告展示顺序）
-            json.dump(data, fh, ensure_ascii=False, indent=2)
-            fh.write("\n")
-        os.replace(tmp, path)
-    except BaseException:
-        try:
-            os.unlink(tmp)
-        except OSError:
-            pass
-        raise
 
 
 class RunState:
@@ -84,7 +82,7 @@ class RunState:
             return json.load(fh)
 
     def save(self, data: dict) -> None:
-        atomic_write_json(self.path, data)
+        atomic_write_json(self.path, data, prefix=".status_")
 
     def update(self, fn: Callable[[dict], None]) -> dict:
         data = self.load()
