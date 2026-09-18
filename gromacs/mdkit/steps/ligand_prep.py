@@ -12,7 +12,7 @@ import os
 import re
 import shutil
 
-from mdkit import mol2, topology
+from mdkit import atomnum, mol2, topology
 from mdkit.exceptions import ConfigError, StepError
 from mdkit.steps.base import Step
 
@@ -154,6 +154,7 @@ class LigandPrepStep(Step):
         shutil.copyfile(ligand.itp_file, itp)
         shutil.copyfile(ligand.gro_file, gr)
         topology.rename_molecule(itp, gr, ligand.gmx_name)
+        atomnum.fix_file(itp)
         self._add_posre(ctx, ligand, itp, gr)
 
     def _auto(self, ctx, ligand) -> None:
@@ -239,6 +240,7 @@ class LigandPrepStep(Step):
         shutil.copyfile(src_itp, itp)
         shutil.copyfile(src_gro, gr)
         topology.rename_molecule(itp, gr, ligand.gmx_name)
+        atomnum.fix_file(itp)
         self._add_posre(ctx, ligand, itp, gr)
         ctx.remove_temp("%s.acpype" % ligand.gmx_name)
         ctx.remove_temp("%s_H.sdf" % ligand.name)

@@ -49,6 +49,20 @@ class Mol2Tests(unittest.TestCase):
         with self.assertRaises(ConfigError):
             mol2.extract_molecule(self.path, out, "NOPE")
 
+    def test_rename_molecule_name_rewrites_substructure(self):
+        one = self.ws.write(
+            "one.mol2",
+            "@<TRIPOS>MOLECULE\nobj01\n5 4 1\nSMALL\nUSER_CHARGES\n"
+            "@<TRIPOS>ATOM\n"
+            "1 C1 0 0 0 C.3 1 MOL 0\n2 O1 0 0 0 O.3 1 MOL 0\n"
+            "@<TRIPOS>BOND\n1 1 2 1\n",
+        )
+        mol2.rename_molecule_name(one, "FDME")
+        with open(one, encoding="utf-8") as fh:
+            content = fh.read()
+        self.assertIn("1 C1 0 0 0 C.3 1 FDME 0", content)
+        self.assertNotIn("1 MOL 0", content)
+
     def test_count_components_in_block(self):
         merged = self.ws.write(
             "merged.mol2",

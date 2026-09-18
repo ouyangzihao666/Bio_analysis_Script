@@ -12,6 +12,7 @@ from mdkit.exceptions import ConfigError
 _INCLUDE_QUOTED = re.compile(r'^#include\s+"([^"]+)"\s*$')
 _MOLECULES_HEADER = re.compile(r"^\s*\[\s*molecules\s*\]\s*$")
 _MOLECULETYPE_HEADER = re.compile(r"^\s*\[\s*moleculetype\s*\]\s*$")
+_ATOMS_HEADER = re.compile(r"^\s*\[\s*atoms\s*\]\s*$")
 _SECTION_HEADER = re.compile(r"^\s*\[\s*[a-z0-9_]+\s*\]\s*$")
 
 
@@ -129,6 +130,30 @@ def rename_molecule(itp_path: str, gro_path: str, new_name: str) -> None:
             break
     if not renamed:
         raise ConfigError("itp 中未找到 [ moleculetype ] 名称: %s" % itp_path)
+    # Rewrite the residue name column (field 3) in the [ atoms ] section so
+    # grompp/genion keep the configured residue name instead of whatever the
+    # itp carried (e.g. acpype's generic ``MOL``).
+    in_atoms = False
+    for i, line in enumerate(lines):
+        if _ATOMS_HEADER.match(line):
+            in_atoms = True
+            continue
+        if in_atoms:
+            if _SECTION_HEADER.match(line):
+                in_atoms = False
+                continue
+            stripped = line.strip()
+            if not stripped or stripped.startswith(";"):
+                continue
+            head, sep, comment = line.partition(";")
+            parts = head.split()
+            if len(parts) >= 4:
+                indent = line[: len(line) - len(line.lstrip())]
+                parts[3] = new_name
+                rebuilt = indent + "  ".join(parts)
+                if sep:
+                    rebuilt += " " + sep + comment
+                lines[i] = rebuilt
     with open(itp_path, "w", encoding="utf-8") as fh:
         fh.write("\n".join(lines) + "\n")
     # Rewrite the residue name column in the gro (cols 5..9).

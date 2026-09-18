@@ -108,14 +108,14 @@ class FileRegistry:
         )
 
     def require_top(self, for_step: Optional[str] = None) -> str:
-        """Complex topology preferred; falls back to the processed protein top."""
-        for logical in ("complex_top", "topol_top"):
+        """Posre-rewritten top preferred, then complex, then protein top."""
+        for logical in ("posre_top", "complex_top", "topol_top"):
             path = self.get(logical)
             if path and os.path.isfile(path):
                 return path
         ctx = "步骤 %s " % for_step if for_step else ""
         raise InputError(
-            "%s缺少拓扑文件（complex_top / topol_top 均未找到）" % ctx,
+            "%s缺少拓扑文件（posre_top / complex_top / topol_top 均未找到）" % ctx,
             details={"logical": "top"},
         )
 

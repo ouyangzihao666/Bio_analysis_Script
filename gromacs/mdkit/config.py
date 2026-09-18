@@ -62,12 +62,31 @@ class StepSpec:
             # 步骤级 extra_args 是 params.extra_args 的快捷写法，优先于 params。
             self.params["extra_args"] = extra_args
         self.raw = raw
+        # 虚拟门：只做暂停标记，不占步骤编号、不建目录，状态存于 gates。
+        virtual = raw.get("virtual", False)
+        _require(isinstance(virtual, bool), "steps[%d].virtual 必须是布尔值" % index)
+        gate_id = raw.get("gate_id")
+        if gate_id is not None:
+            _require(
+                isinstance(gate_id, int)
+                and not isinstance(gate_id, bool)
+                and gate_id >= 1,
+                "steps[%d].gate_id 必须是不小于 1 的整数" % index,
+            )
+            virtual = True
+        self.virtual: bool = virtual
+        self.gate_id: Optional[int] = gate_id
+        self.key_index: int = index + 1  # 由 WorkflowConfig 重算（虚拟步骤不占序号）
+        self.gate_ref: Optional[str] = None  # manual_check#<id>，由 WorkflowConfig 分配
 
     @property
-    def key(self) -> str:
+    def key(self) -> Optional[str]:
         # 与步骤目录（08_em / 12_nvt）一致：同名步骤每次出现有独立键，
         # run_status 按键存储，避免同名步骤互相覆盖状态。
-        return "%02d_%s" % (self.index + 1, self.name)
+        # 虚拟门没有编号键。
+        if self.virtual:
+            return None
+        return "%02d_%s" % (self.key_index, self.name)
 
 
 class WorkflowConfig:
@@ -97,6 +116,28 @@ class WorkflowConfig:
         self.steps: List[StepSpec] = [
             StepSpec(i, s, self.base_dir) for i, s in enumerate(raw_steps)
         ]
+        # 虚拟门编号：gate_id 缺省按出现顺序分配，跳过已显式占用的数字；
+        # 普通步骤的 key_index 只在非虚拟步骤间递增，插入门不改变后续编号。
+        explicit = [s.gate_id for s in self.steps if s.gate_id is not None]
+        if len(explicit) != len(set(explicit)):
+            raise ConfigError(
+                "gate_id 在工作流内不能重复: %s"
+                % ", ".join(str(x) for x in sorted(explicit))
+            )
+        used_gate_ids = set(explicit)
+        next_gate = 1
+        seq = 0
+        for spec in self.steps:
+            if spec.virtual:
+                if spec.gate_id is None:
+                    while next_gate in used_gate_ids:
+                        next_gate += 1
+                    spec.gate_id = next_gate
+                    used_gate_ids.add(next_gate)
+                spec.gate_ref = "%s#%d" % (spec.name, spec.gate_id)
+            else:
+                seq += 1
+                spec.key_index = seq
         self.defaults: Dict[str, Any] = data.get("defaults", {}) or {}
         _require(isinstance(self.defaults, dict), "defaults 必须是映射")
         self.mdp_dir: Optional[str] = data.get("mdp_dir")
@@ -126,7 +167,13 @@ class WorkflowConfig:
         return [s.name for s in self.steps]
 
     def step_keys(self) -> List[str]:
-        return [s.key for s in self.steps]
+        return [s.key for s in self.steps if s.key is not None]
+
+    def step_ids(self) -> List[tuple]:
+        return [(s.key, s.name) for s in self.steps if s.key is not None]
+
+    def virtual_gates(self) -> List[StepSpec]:
+        return [s for s in self.steps if s.virtual]
 
     def step_by_name(self, name: str) -> Optional[StepSpec]:
         for s in self.steps:

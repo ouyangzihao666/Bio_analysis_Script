@@ -91,7 +91,10 @@ class TopologyTests(unittest.TestCase):
     def test_rename_molecule_preserves_leading_indent(self):
         top = self.ws.write(
             "itp.top",
-            "[ moleculetype ]\n;name            nrexcl\n FDME             3\n",
+            "[ moleculetype ]\n;name            nrexcl\n FDME             3\n"
+            "[ atoms ]\n"
+            "; nr type resi res atom cgnr charge mass\n"
+            "1 c3 1 MOL C1 1 0.0 12.0\n",
         )
         gro = self.ws.write(
             "lig.gro",
@@ -103,8 +106,31 @@ class TopologyTests(unittest.TestCase):
             content = fh.read()
         self.assertIn(" FDME             3", content)
         self.assertNotIn("FDMEE", content)
+        # [ atoms ] 残基名列也应被规范为 gmx_name
+        self.assertIn("1  c3  1  FDME  C1", content)
+        self.assertNotIn("1  c3  1  MOL", content)
         with open(gro, encoding="utf-8") as fh:
             self.assertIn("    1FDME", fh.read())
+
+    def test_atomnum_fixes_missing_atomic_numbers(self):
+        from mdkit import atomnum
+
+        itp = self.ws.write(
+            "l.itp",
+            "[ atomtypes ]\n"
+            " c3  c3  0.00000  0.00000  A  3.39771e-01  4.51035e-01\n"
+            " oh  oh  0.00000  0.00000  A  3.24287e-01  3.89112e-01\n"
+            "[ moleculetype ]\nMOL 3\n",
+        )
+        changed, skipped = atomnum.fix_file(itp)
+        self.assertEqual(len(changed), 2)
+        self.assertEqual(skipped, [])
+        with open(itp, encoding="utf-8") as fh:
+            content = fh.read()
+        import re
+
+        self.assertIsNotNone(re.search(r"^\s*c3\s+c3\s+6\s", content, re.M))
+        self.assertIsNotNone(re.search(r"^\s*oh\s+oh\s+8\s", content, re.M))
 
     def test_merge_ligand_itps_dedupes_atomtypes(self):
         itp1 = self.ws.write(

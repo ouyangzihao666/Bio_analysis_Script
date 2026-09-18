@@ -90,17 +90,21 @@ def write_molecule(path: str, block: Dict) -> None:
 
 
 def rename_molecule_name(path: str, new_name: str) -> None:
-    """Rewrite the molecule name line right after @<TRIPOS>MOLECULE.
+    """Rewrite the molecule name and ATOM substructure (residue) names.
 
     Used before acpype so the output directory/file names follow the
     GROMACS molecule name (``gmx_name``) instead of whatever name the
-    source file carried.
+    source file carried. The ATOM subst_name is renamed too, otherwise
+    acpype emits ``[ atoms ]`` residue names from the substructure (e.g.
+    the generic ``MOL``) while the moleculetype keeps the gmx_name.
     """
     with open(path, "r", encoding="utf-8", errors="replace") as fh:
         lines = fh.read().splitlines()
-    replaced = False
+    name_replaced = False
+    in_atom = False
     for i, line in enumerate(lines):
-        if line.strip() == MOLECULE_HEADER:
+        stripped = line.strip()
+        if stripped == MOLECULE_HEADER:
             j = i + 1
             while j < len(lines) and (
                 not lines[j].strip() or lines[j].strip().startswith("#")
@@ -108,9 +112,20 @@ def rename_molecule_name(path: str, new_name: str) -> None:
                 j += 1
             if j < len(lines):
                 lines[j] = new_name
-                replaced = True
-            break
-    if not replaced:
+                name_replaced = True
+            continue
+        if stripped.startswith("@<TRIPOS>ATOM"):
+            in_atom = True
+            continue
+        if stripped.startswith("@<TRIPOS>"):
+            in_atom = False
+            continue
+        if in_atom and stripped and not stripped.startswith("#"):
+            parts = line.split()
+            if len(parts) >= 8:
+                parts[7] = new_name
+                lines[i] = " ".join(parts)
+    if not name_replaced:
         raise ConfigError("mol2 文件中未找到 MOLECULE 名称行: %s" % path)
     with open(path, "w", encoding="utf-8") as fh:
         fh.write("\n".join(lines) + "\n")

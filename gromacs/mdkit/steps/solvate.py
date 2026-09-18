@@ -55,4 +55,7 @@ class SolvateStep(Step):
         ]
 
     def resolve_inputs(self, system, registry=None) -> list:
-        return ["box_gro", "complex_top" if system.has_ligands else "topol_top"]
+        top = "complex_top" if system.has_ligands else "topol_top"
+        if registry is not None and registry.get("posre_top"):
+            top = "posre_top"
+        return ["box_gro", top]

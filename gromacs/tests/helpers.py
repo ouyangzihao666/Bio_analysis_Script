@@ -141,7 +141,20 @@ elif tool == "acpype":
     d = stem + ".acpype"
     os.makedirs(d, exist_ok=True)
     with open(os.path.join(d, stem + "_GMX.itp"), "w") as fh:
-        fh.write("[ moleculetype ]\n; name  nrexcl\nLIG 3\n")
+        # 模拟真实 acpype：moleculetype 名与 [atoms] 残基名都是 MOL，
+        # [atomtypes] 没有原子序号列。mdkit 应把 moleculetype/残基名
+        # 规范为 gmx_name 并补上原子序号。
+        fh.write(
+            "[ atomtypes ]\n"
+            ";name   bond_type     mass     charge   ptype   sigma         epsilon\n"
+            " c3       c3          0.00000  0.00000   A     3.39771e-01   4.51035e-01\n"
+            " oh       oh          0.00000  0.00000   A     3.24287e-01   3.89112e-01\n"
+            "[ moleculetype ]\n; name  nrexcl\nMOL 3\n"
+            "[ atoms ]\n"
+            "; nr type resi res atom cgnr charge mass\n"
+            "1 c3 1 MOL C1 1 -0.12 12.0\n"
+            "2 oh 1 MOL O1 2 -0.59 16.0\n"
+        )
     with open(os.path.join(d, stem + "_GMX.gro"), "w") as fh:
         fh.write("lig\n    1\n    1LIG      C    1   1.000   1.000   1.000\n   2.000   2.000   2.000\n")
 sys.exit(0)

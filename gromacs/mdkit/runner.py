@@ -202,7 +202,7 @@ class Runner:
         lock.acquire(timeout=0.0)
         state = RunState(self.work_dir)
         self.state = state
-        step_ids = [(s.key, s.name) for s in self.workflow.steps]
+        step_ids = self.workflow.step_ids()
         try:
             data = load_or_init_status(
                 self.work_dir,
@@ -256,6 +256,8 @@ class Runner:
             registry = self._registry(system, data)
             stale_until = None
             for spec in self.workflow.steps:
+                if spec.virtual:
+                    continue
                 st = _step_state(sys_entry, spec)
                 if stale_until is not None and st.get("status") == "done":
                     st["status"] = "stale"
@@ -308,6 +310,25 @@ class Runner:
             if self._interrupted:
                 self.log.warning("检测到中断，停止体系 %s", system.name)
                 sys_entry["status"] = "interrupted"
+                return
+            if spec.virtual:
+                gates = sys_entry.setdefault("gates", {})
+                if gates.get(spec.gate_ref, "pending") == "released":
+                    self.log.info(
+                        "[%s] 跳过暂停点 %s（已放行）", system.name, spec.gate_ref
+                    )
+                    continue
+                gates.setdefault(spec.gate_ref, "pending")
+                sys_entry["status"] = "paused"
+                self.state.save(data)
+                self.log.warning(
+                    "[%s] 暂停点 %s 等待放行：mdkit skip %s %s %s --reason '...'",
+                    system.name,
+                    spec.gate_ref,
+                    self.work_dir,
+                    system.name,
+                    spec.gate_ref,
+                )
                 return
             step = self.steps[spec.name]
             params = self._effective_params(system, spec)
@@ -492,6 +513,8 @@ class Runner:
         # continue: mark remaining steps of this system as skipped.
         sys_entry["status"] = "failed"
         for later in self.workflow.steps[spec.index + 1 :]:
+            if later.virtual:
+                continue
             later_st = _step_state(sys_entry, later)
             if later_st.get("status") not in ("done",):
                 later_st["status"] = "skipped"
@@ -554,8 +577,55 @@ def _resolve_step_key(steps: dict, selector: str) -> Optional[str]:
     return None
 
 
+def _load_wf_for_run(data: dict):
+    """Workflow recorded in a run_status.json, or None."""
+    wf_path = data.get("run", {}).get("workflow")
+    if not wf_path or not os.path.isfile(wf_path):
+        return None
+    try:
+        from mdkit.config import load_workflow
+
+        return load_workflow(wf_path)
+    except Exception:
+        return None
+
+
+def _resolve_gate_ref(gates: dict, selector: str) -> Optional[str]:
+    """把虚拟门定位串解析为 gates 里的实际键。
+
+    支持：精确门引用（manual_check#5）；纯名称（manual_check = 同名第一个
+    未放行门）。显式带编号但不匹配时不猜测，避免放错门。
+    """
+    if selector in gates:
+        return selector
+    name, sep, _occ = selector.partition("#")
+    refs = [k for k in gates if k.partition("#")[0] == name]
+    if not refs:
+        return None
+    if sep:
+        return None
+    pending = [k for k in refs if gates.get(k) != "released"]
+    return (pending or refs)[0]
+
+
+def _resolve_gate_spec(gates, selector: str):
+    """把虚拟门定位串解析为 workflow 里的虚拟 StepSpec。"""
+    for g in gates:
+        if g.gate_ref == selector:
+            return g
+    name, sep, _occ = selector.partition("#")
+    if sep:
+        return None
+    for g in gates:
+        if g.name == name:
+            return g
+    return None
+
+
 def _step_state(sys_entry: dict, spec) -> dict:
     """取某步骤出现的状态；优先步骤键，兼容旧版纯名称键，缺失则创建。"""
+    if spec.virtual:
+        return new_step_state()
     steps = sys_entry.setdefault("steps", {})
     if spec.key in steps:
         return steps[spec.key]
@@ -591,10 +661,23 @@ def cmd_skip(run_dir: str, system_name: str, step_name: str, reason: str = "", o
         steps = sys_entry.get("steps", {})
         target = _resolve_step_key(steps, step_name)
         if target is None:
-            raise ConfigError(
-                "体系 %s 中不存在步骤: %s（可用: %s）"
-                % (system_name, step_name, ", ".join(steps))
-            )
+            gates = sys_entry.setdefault("gates", {})
+            gate_ref = _resolve_gate_ref(gates, step_name)
+            if gate_ref is None:
+                raise ConfigError(
+                    "体系 %s 中不存在步骤或虚拟门: %s（可用步骤: %s）"
+                    % (system_name, step_name, ", ".join(steps))
+                )
+            gates[gate_ref] = "released"
+            if sys_entry.get("status") in ("paused", "failed"):
+                sys_entry["status"] = "running"
+            state.save(data)
+            return {
+                "system": system_name,
+                "step": gate_ref,
+                "status": "released",
+                "reason": reason,
+            }
         st = steps[target]
         st["status"] = "skipped"
         st["note"] = reason or "人工/Codex 跳过"
@@ -628,14 +711,25 @@ def cmd_retry(
             raise ConfigError("run 中不存在体系: %s" % system_name)
         sys_entry = data["systems"][system_name]
         names = list(sys_entry.get("steps", {}).keys())
+        wf = _load_wf_for_run(data)
+        wf_gates = wf.virtual_gates() if wf else []
+        spec_by_key = {s.key: s for s in wf.steps if not s.virtual} if wf else {}
         target = _resolve_step_key(sys_entry.get("steps", {}), step_name or names[0])
+        gate_spec = None
         if target is None:
-            raise ConfigError(
-                "体系 %s 中不存在步骤: %s（可用: %s）"
-                % (system_name, step_name, ", ".join(names))
-            )
-        idx = names.index(target)
+            gate_spec = _resolve_gate_spec(wf_gates, step_name) if step_name else None
+            if gate_spec is None:
+                raise ConfigError(
+                    "体系 %s 中不存在步骤或虚拟门: %s（可用步骤: %s）"
+                    % (system_name, step_name, ", ".join(names))
+                )
+            reset_index = gate_spec.index
+        else:
+            spec = spec_by_key.get(target)
+            reset_index = spec.index if spec is not None else names.index(target)
         if select is not None:
+            if target is None:
+                raise ConfigError("虚拟门没有可选择的候选，--select 只能用于步骤")
             st_target = sys_entry["steps"][target]
             choice = st_target.get("choice")
             if not choice:
@@ -648,7 +742,17 @@ def cmd_retry(
                     "选择 %r 不在候选中: %s" % (select, ", ".join(keys))
                 )
             st_target["choice_answer"] = str(select)
-        for name in names[idx:]:
+        if target is not None:
+            idx = names.index(target)
+            reset_names = names[idx:]
+        else:
+            reset_names = [
+                k
+                for k in names
+                if spec_by_key.get(k) is not None
+                and spec_by_key[k].index > reset_index
+            ]
+        for name in reset_names:
             st = sys_entry["steps"][name]
             if st.get("status") in ("done",):
                 st["status"] = "stale"
@@ -661,13 +765,20 @@ def cmd_retry(
             ):
                 st["status"] = "pending"
                 st["note"] = "retry：重置为待执行"
+        # 自动设防：重置点及之后的虚拟门重新 pending，重跑门前的步骤会再次卡门。
+        gates_out = sys_entry.setdefault("gates", {})
+        for g in wf_gates:
+            if g.index >= reset_index:
+                gates_out[g.gate_ref] = "pending"
         if sys_entry.get("status") in ("paused", "failed", "interrupted"):
             sys_entry["status"] = "pending"
         state.save(data)
         return {
             "system": system_name,
-            "from": target,
-            "reset": names[idx:],
+            "from": target if target is not None else (
+                gate_spec.gate_ref if gate_spec else None
+            ),
+            "reset": reset_names,
             "select": select,
         }
 
@@ -692,13 +803,30 @@ def cmd_clean(
         idx = 0
         if from_step:
             target = _resolve_step_key(sys_entry.get("steps", {}), from_step)
-            if target is None:
-                raise ConfigError(
-                    "体系 %s 中不存在步骤: %s（可用: %s）"
-                    % (system_name, from_step, ", ".join(names))
+            if target is not None:
+                from_step = target
+                idx = names.index(from_step)
+            else:
+                # 允许以虚拟门作为清理起点：清理门之后的全部步骤。
+                wf = _load_wf_for_run(data)
+                gate_spec = _resolve_gate_spec(
+                    wf.virtual_gates() if wf else [], from_step
                 )
-            from_step = target
-            idx = names.index(from_step)
+                if gate_spec is None:
+                    raise ConfigError(
+                        "体系 %s 中不存在步骤或虚拟门: %s（可用步骤: %s）"
+                        % (system_name, from_step, ", ".join(names))
+                    )
+                spec_by_key = {
+                    s.key: s for s in wf.steps if not s.virtual
+                } if wf else {}
+                idx = len(names)
+                for i, k in enumerate(names):
+                    spec = spec_by_key.get(k)
+                    if spec is not None and spec.index > gate_spec.index:
+                        idx = i
+                        break
+                from_step = gate_spec.gate_ref
         removed = []
         dirs = _managed_step_dirs(run_dir, data, system_name)
         # 步骤键 -> 目录 的映射（兼容旧版纯名称键）
@@ -710,14 +838,9 @@ def cmd_clean(
                     step_to_dir[k] = d
                     break
         if dirs and from_step:
-            target = _resolve_step_key(step_to_dir, from_step)
-            if target is None:
-                raise ConfigError("体系 %s 中不存在步骤: %s" % (system_name, from_step))
-            trim = False
+            keep = set(names[idx:])
             for name in list(step_to_dir):
-                if name == target:
-                    trim = True
-                if not trim:
+                if name not in keep:
                     del step_to_dir[name]
         for name in names[idx:]:
             st = sys_entry["steps"][name]
@@ -762,6 +885,8 @@ def _managed_step_dirs(run_dir: str, data: dict, system_name: str) -> dict:
         wf = load_workflow(wf_path)
         dirs = {}
         for spec in wf.steps:
+            if spec.virtual:
+                continue
             dirs[spec.key] = step_dir_for(wf, run_dir, system_name, spec)
         return dirs
     except Exception:
@@ -769,13 +894,13 @@ def _managed_step_dirs(run_dir: str, data: dict, system_name: str) -> dict:
 
 
 def step_dir_for(workflow, run_dir: str, system_name: str, spec) -> str:
+    if spec.virtual:
+        return None
     system_dir = os.path.join(os.path.abspath(run_dir), system_name)
     if workflow.layout == "flat":
         base = system_dir
     else:
-        base = os.path.join(
-            system_dir, "%02d_%s" % (spec.index + 1, spec.name)
-        )
+        base = os.path.join(system_dir, "%02d_%s" % (spec.key_index, spec.name))
     if spec.dir:
         if "/" in spec.dir or "\\" in spec.dir:
             raise ConfigError("步骤 dir 不能包含路径分隔符: %s" % spec.dir)

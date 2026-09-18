@@ -310,6 +310,45 @@ class ConfigTests(unittest.TestCase):
         with self.assertRaises(ConfigError):
             effective_params(wf, steps, syscfg.systems[0], wf.step_by_name("md"))
 
+    def test_virtual_gate_does_not_renumber(self):
+        path = self.ws.write(
+            "workflow.yaml",
+            "name: test\nsteps:\n"
+            "  - step: npt\n"
+            "  - step: manual_check\n    virtual: true\n    gate_id: 5\n"
+            "  - step: md\n",
+        )
+        wf = load_workflow(path)
+        self.assertEqual(wf.step_keys(), ["01_npt", "02_md"])
+        self.assertEqual([s.key for s in wf.steps], ["01_npt", None, "02_md"])
+        self.assertEqual(wf.virtual_gates()[0].gate_ref, "manual_check#5")
+
+    def test_virtual_gate_id_unique(self):
+        path = self.ws.write(
+            "workflow.yaml",
+            "name: test\nsteps:\n"
+            "  - step: manual_check\n    virtual: true\n    gate_id: 3\n"
+            "  - step: manual_check\n    virtual: true\n    gate_id: 3\n"
+            "  - step: md\n",
+        )
+        with self.assertRaises(ConfigError):
+            load_workflow(path)
+
+    def test_virtual_gate_auto_assign_ids(self):
+        path = self.ws.write(
+            "workflow.yaml",
+            "name: test\nsteps:\n"
+            "  - step: manual_check\n    virtual: true\n    gate_id: 5\n"
+            "  - step: manual_check\n    virtual: true\n"
+            "  - step: manual_check\n    virtual: true\n"
+            "  - step: md\n",
+        )
+        wf = load_workflow(path)
+        self.assertEqual(
+            [g.gate_ref for g in wf.virtual_gates()],
+            ["manual_check#5", "manual_check#1", "manual_check#2"],
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

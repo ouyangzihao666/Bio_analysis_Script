@@ -10,6 +10,7 @@
 - 体系状态：`pending / running / done / failed / paused / interrupted`
 - 步骤键：`steps` 字典与状态输出以“出现键”为键（`%02d_<name>`，如 `08_em`、`12_nvt`）；同名步骤多次出现时每个出现独立记录状态/签名，互不覆盖；旧版按步骤名存储的 run_status 会在下次运行时自动迁移
 - 步骤定位：`retry/skip/rollback/clean/--from/mdp-show` 的 `<step>` 支持 步骤键（`08_em`）、步骤名（`em` = 同名第一个）、`名称#N`（`em#2` = 同名第 N 个）
+- 虚拟门：步骤声明 `virtual: true`（或显式 `gate_id`）后只做暂停标记，不占步骤编号、不建目录、不进 `steps`；状态存于 `sys_entry["gates"]`，键为 `manual_check#<gate_id>`，值为 `pending`/`released`，门引用统一为 `manual_check#<数字>`（数字可自定义且工作流内唯一，缺省按出现顺序自动分配）。放行用 `mdkit skip result <system> manual_check#5`；`retry/rollback` 重跑门前的步骤会自动把门重新设防为 `pending`；`clean --from` 也接受门引用（清理门之后的步骤，门状态不变）
 - 同名步骤链式：em/nvt/npt/md 内置 `chain_inputs`，多次出现时自动接续上一次输出（steep→cg→…），`--from` 也可用 `em#2` 精确续跑
 - `mdkit status --json` 对运行中的 mdrun 注入 `progress`：`{step, time_ps, nsteps, percent}`
 - 运行目录：`work_dir`（来自 systems.yaml `work_dir` 或 `--work-dir`），状态文件 `run_status.json`，锁文件 `.mdkit.lock`

@@ -118,7 +118,16 @@ class LigandIntegrationTests(unittest.TestCase):
         self.assertTrue(os.path.isfile(os.path.join(lig_dir, "FDME_GMX.itp")))
         self.assertTrue(os.path.isfile(os.path.join(lig_dir, "BDO_GMX.itp")))
         with open(os.path.join(lig_dir, "FDME_GMX.itp"), encoding="utf-8") as fh:
-            self.assertIn("FDME", fh.read())
+            content = fh.read()
+        self.assertIn("FDME", content)
+        import re
+
+        # bug 1: [ atomtypes ] 已补原子序号（GROMACS 2023+ hbond 需要）
+        self.assertIsNotNone(re.search(r"^\s*c3\s+c3\s+6\s", content, re.M))
+        self.assertIsNotNone(re.search(r"^\s*oh\s+oh\s+8\s", content, re.M))
+        # bug 2: [ atoms ] 残基名已规范为 gmx_name，不再残留 MOL
+        self.assertIn("1  c3  1  FDME  C1", content)
+        self.assertNotIn("MOL C1", content)
         ndx = os.path.join(run_dir, "comp", "14_index", "comp.ndx")
         with open(ndx, encoding="utf-8") as fh:
             content = fh.read()

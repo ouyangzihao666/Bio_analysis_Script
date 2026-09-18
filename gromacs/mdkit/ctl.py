@@ -149,6 +149,12 @@ def ctl_status(args, log) -> int:
                     for k, v in (entry.get("steps") or {}).items()
                     if v.get("choice")
                 }
+                if workflow:
+                    gates = entry.get("gates") or {}
+                    rec["gates"] = {
+                        g.gate_ref: gates.get(g.gate_ref, "pending")
+                        for g in workflow.virtual_gates()
+                    }
             except Exception:
                 pass
         rec["next_action"] = _next_action(rec)
@@ -190,6 +196,11 @@ def ctl_status(args, log) -> int:
             )
             print("    %s 待选择: %s（候选: %s）" % (step_name, choice.get("question"), opts))
             print("      使用: ctl retry %s %s --select <key>" % (name, step_name))
+        for ref, gstate in (rec.get("gates") or {}).items():
+            if gstate != "released":
+                print("    %s 暂停点待放行: ctl skip -q %s %s %s --reason '\''...'\''" % (
+                    ref, args.queue, name, ref
+                ))
         if rec.get("next_action"):
             print("    下一步: %s" % rec["next_action"])
     return 0

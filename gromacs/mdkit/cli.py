@@ -148,6 +148,16 @@ def cmd_plan(args, log) -> int:
         for spec in workflow.steps:
             step = steps[spec.name]
             params = effective_params(workflow, steps, system, spec)
+            if spec.virtual:
+                rec = {
+                    "step": spec.name,
+                    "gate": spec.gate_ref,
+                    "dir": None,
+                    "params": params,
+                    "inputs": {},
+                }
+                steps_out.append(rec)
+                continue
             step_dir = step_dir_for(workflow, work_dir, system.name, spec)
             chain_prev = any(
                 s.name == spec.name and s.index != spec.index
@@ -245,6 +255,9 @@ def cmd_plan(args, log) -> int:
             for note in sys_rec.get("review_notes", []):
                 print("  ⚠ %s" % note)
             for st in sys_rec["steps"]:
+                if st.get("gate"):
+                    print("  %-16s -> 暂停点 %s（无命令）" % (st["step"], st["gate"]))
+                    continue
                 print("  %-16s -> %s" % (st["step"], st["dir"]))
                 if "mdp" in st:
                     print("       mdp: %s overrides=%s" % (st["mdp"]["spec"], st["mdp"]["overrides"]))
@@ -505,6 +518,13 @@ def _print_single_run(data: dict, run_dir: str, system_filter=None, detail: bool
                         if parts:
                             prog = "   " + " | ".join(parts)
                 print("  %-16s %-14s%s%s%s" % (step_name, st.get("status"), dur, extra, prog))
+            if workflow and status == "paused":
+                gates = sys_entry.get("gates") or {}
+                for g in workflow.virtual_gates():
+                    if gates.get(g.gate_ref, "pending") != "released":
+                        print("  %-16s %-14s  （暂停点 %s，等待放行）" % (
+                            g.gate_ref, "awaiting_input", g.gate_ref
+                        ))
             continue
         extra = _compact_detail(
             sys_entry, workflow, run_dir, name, step_order, status
@@ -554,6 +574,15 @@ def _compact_detail(sys_entry: dict, workflow, run_dir: str, name: str,
                 if len(note) > 80:
                     note = note[:77] + "..."
                 return "%s  (%s)" % (step_name, note)
+        if workflow:
+            gates = sys_entry.get("gates") or {}
+            unreleased = [
+                g.gate_ref
+                for g in workflow.virtual_gates()
+                if gates.get(g.gate_ref, "pending") != "released"
+            ]
+            if unreleased:
+                return "暂停点 %s（等待放行）" % ", ".join(unreleased)
     elif status == "interrupted":
         return sys_entry.get("note") or ""
     return ""
@@ -582,6 +611,11 @@ def _with_progress(data: dict, run_dir: str) -> dict:
     if not workflow:
         return out
     for name, sys_entry in out.get("systems", {}).items():
+        gates = sys_entry.get("gates") or {}
+        sys_entry["gates"] = {
+            g.gate_ref: gates.get(g.gate_ref, "pending")
+            for g in workflow.virtual_gates()
+        }
         for step_name, st in sys_entry.get("steps", {}).items():
             if st.get("status") == "running":
                 p = _step_progress(workflow, run_dir, name, step_name)

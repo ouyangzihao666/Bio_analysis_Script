@@ -225,6 +225,68 @@ steps:
         self.assertEqual(data2["systems"]["protA"]["steps"]["09_manual_check"]["status"], "skipped")
         self.assertEqual(data2["systems"]["protA"]["steps"]["10_md"]["status"], "done")
 
+    def test_virtual_manual_check_gate(self):
+        self.ws.write(
+            "workflow.yaml",
+            open(self.workflow_path, encoding="utf-8").read().replace(
+                "  - step: md",
+                "  - step: manual_check\n    virtual: true\n    gate_id: 5\n"
+                "    params:\n      message: 请确认\n"
+                "  - step: md",
+            ),
+        )
+        systems_path = self._one_system()
+        run_dir = os.path.join(self.ws.root, "result")
+        code, data = self._run(systems_path)
+        self.assertEqual(code, 0)
+        sys_entry = data["systems"]["protA"]
+        self.assertEqual(sys_entry["status"], "paused")
+        # 虚拟门不进 steps，也不重排后续编号（md 仍是 09_md）
+        self.assertNotIn("manual_check", sys_entry["steps"])
+        self.assertIn("09_md", sys_entry["steps"])
+        self.assertNotIn("10_md", sys_entry["steps"])
+        self.assertEqual(sys_entry["gates"]["manual_check#5"], "pending")
+        self.assertFalse(
+            os.path.isdir(os.path.join(run_dir, "protA", "10_manual_check"))
+        )
+        self.assertFalse(
+            os.path.isdir(os.path.join(run_dir, "protA", "09_manual_check"))
+        )
+        cmd_skip(run_dir, "protA", "manual_check#5", reason="确认无误")
+        code2, data2 = self._run(systems_path)
+        self.assertEqual(code2, 0)
+        sys_entry2 = data2["systems"]["protA"]
+        self.assertEqual(sys_entry2["status"], "done")
+        self.assertEqual(sys_entry2["gates"]["manual_check#5"], "released")
+        self.assertEqual(sys_entry2["steps"]["09_md"]["status"], "done")
+        self.assertNotIn("10_md", sys_entry2["steps"])
+
+    def test_retry_rearms_gate_before_it(self):
+        self.ws.write(
+            "workflow.yaml",
+            open(self.workflow_path, encoding="utf-8").read().replace(
+                "  - step: md",
+                "  - step: manual_check\n    virtual: true\n    gate_id: 5\n"
+                "  - step: md",
+            ),
+        )
+        systems_path = self._one_system()
+        run_dir = os.path.join(self.ws.root, "result")
+        code, data = self._run(systems_path)
+        self.assertEqual(code, 0)
+        cmd_skip(run_dir, "protA", "manual_check#5", reason="确认")
+        code2, data2 = self._run(systems_path)
+        self.assertEqual(code2, 0)
+        self.assertEqual(data2["systems"]["protA"]["gates"]["manual_check#5"], "released")
+        # 重跑门之后的步骤（md）→ 门保持 released
+        cmd_retry(run_dir, "protA", "md")
+        data3 = RunState(run_dir).load()
+        self.assertEqual(data3["systems"]["protA"]["gates"]["manual_check#5"], "released")
+        # 重跑门之前的步骤（em）→ 门自动重新设防
+        cmd_retry(run_dir, "protA", "em")
+        data4 = RunState(run_dir).load()
+        self.assertEqual(data4["systems"]["protA"]["gates"]["manual_check#5"], "pending")
+
     def test_rollback_and_clean(self):
         systems_path = self._one_system()
         code, data = self._run(systems_path)
@@ -237,6 +299,41 @@ steps:
         result = cmd_clean(run_dir, "protA", from_step="md", yes=True)
         self.assertFalse(os.path.isfile(tpr))
         self.assertTrue(result["confirmed"])
+
+    def test_clean_from_gate(self):
+        self.ws.write(
+            "workflow.yaml",
+            open(self.workflow_path, encoding="utf-8").read().replace(
+                "  - step: md",
+                "  - step: manual_check\n    virtual: true\n    gate_id: 5\n"
+                "  - step: md",
+            ),
+        )
+        systems_path = self._one_system()
+        run_dir = os.path.join(self.ws.root, "result")
+        code, data = self._run(systems_path)
+        self.assertEqual(code, 0)
+        cmd_skip(run_dir, "protA", "manual_check#5", reason="确认")
+        code2, data2 = self._run(systems_path)
+        self.assertEqual(code2, 0)
+        self.assertEqual(data2["systems"]["protA"]["status"], "done")
+        md_dir = os.path.join(run_dir, "protA", "09_md")
+        tpr = os.path.join(md_dir, "protA_md.tpr")
+        self.assertTrue(os.path.isfile(tpr))
+        # 以虚拟门为清理起点：清理门之后的步骤，编号不重排，门状态保持不变。
+        result = cmd_clean(run_dir, "protA", from_step="manual_check#5", yes=True)
+        self.assertFalse(os.path.isfile(tpr))
+        self.assertTrue(result["confirmed"])
+        data3 = RunState(run_dir).load()
+        sys_entry = data3["systems"]["protA"]
+        self.assertEqual(sys_entry["gates"]["manual_check#5"], "released")
+        self.assertNotIn("10_md", sys_entry["steps"])
+        # 门之后的步骤目录已清，重跑会重建 md 且编号仍为 09_md。
+        code3, data4 = self._run(systems_path)
+        self.assertEqual(code3, 0)
+        self.assertTrue(os.path.isfile(tpr))
+        self.assertEqual(data4["systems"]["protA"]["steps"]["09_md"]["status"], "done")
+        self.assertEqual(data4["systems"]["protA"]["gates"]["manual_check#5"], "released")
 
     def test_plan_does_not_create_dirs(self):
         from mdkit.cli import main
