@@ -5,12 +5,11 @@ from __future__ import annotations
 import json
 import logging
 import os
-import shlex
 import shutil
 import subprocess
 import time
 
-from mdkit.batch import SlotScheduler, parse_slots, slot_gpu
+from mdkit.batch import SlotScheduler, slot_gpu
 from mdkit.config import load_yaml
 from mdkit.exceptions import ConfigError
 from mdkit.progress import step_progress

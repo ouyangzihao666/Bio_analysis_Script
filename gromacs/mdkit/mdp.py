@@ -5,7 +5,7 @@ from __future__ import annotations
 import hashlib
 import os
 import re
-from typing import Dict, Optional
+from typing import Optional
 
 from mdkit.exceptions import ConfigError
 

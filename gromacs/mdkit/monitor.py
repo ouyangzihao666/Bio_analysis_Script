@@ -7,7 +7,7 @@ import json
 import logging
 import os
 import time
-from typing import Callable, Optional
+from typing import Callable
 
 from mdkit.exceptions import RunError
 from mdkit.io import atomic_write_json

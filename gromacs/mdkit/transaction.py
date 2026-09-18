@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import os
 import shutil
-from typing import Dict, List
+from typing import Dict
 
 from mdkit.exceptions import StepError
 

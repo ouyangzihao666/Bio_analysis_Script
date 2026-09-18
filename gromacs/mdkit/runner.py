@@ -15,8 +15,6 @@ from mdkit.exceptions import (
     ConfigError,
     InputError,
     MdkitError,
-    RunError,
-    StepError,
 )
 from mdkit.gmx import CommandRunner
 from mdkit.monitor import RunLock, RunState, load_or_init_status, new_step_state
@@ -53,6 +51,7 @@ class Runner:
         self._interrupted = False
         self._failed_any = False
         self._stop_all = False
+        self._hash_cache: Dict[tuple, str] = {}
         self.state = None
 
     # ------------------------------------------------------------------
@@ -137,8 +136,30 @@ class Runner:
                     registry.set(logical, rec["path"], producer=spec.name)
         return registry
 
-    def _input_hashes(self, step, system, registry,
+    def _hash_cached(self, path: str) -> str:
+        """``sha256_file``，按 (路径, 大小, mtime_ns) 在实例内缓存。
+
+        同一步骤的输入会被哈希两遍（_mark_stale 判失效、_run_system 建
+        签名），2 GB 轨迹按实测 814 MB/s 要多花约 2.5 秒，翻倍更甚。
+        """
+        st = os.stat(path)
+        key = (os.path.abspath(path), st.st_size, st.st_mtime_ns)
+        digest = self._hash_cache.get(key)
+        if digest is None:
+            digest = sha256_file(path)
+            self._hash_cache[key] = digest
+        return digest
+
+    def _check_inputs(self, step, system, registry,
                       chain_prev: bool = False) -> Dict[str, str]:
+        """Resolve declared inputs; raise InputError listing missing files.
+
+        Returns logical name -> sha256 for every input that exists. Optional
+        inputs that are absent are skipped silently, required ones collected
+        into the error. Also used by ``_mark_stale`` for signature
+        comparison, where a missing input simply means "recompute".
+        """
+        missing = []
         hashes = {}
         optional = set(step.optional_inputs)
         seen = set()
@@ -151,28 +172,12 @@ class Runner:
                 continue
             seen.add(logical)
             path = registry.get(logical)
-            if path and os.path.isfile(path):
-                hashes[logical] = sha256_file(path)
-        return hashes
-
-    def _check_inputs(self, step, system, registry,
-                      chain_prev: bool = False) -> Dict[str, str]:
-        """Pre-check declared inputs; raise InputError listing missing files."""
-        missing = []
-        hashes = {}
-        optional = set(step.optional_inputs)
-        if step.chain_inputs:
-            inputs = step.resolve_inputs(system, registry, chain_prev=chain_prev)
-        else:
-            inputs = step.resolve_inputs(system, registry)
-        for logical in inputs:
-            path = registry.get(logical)
             if path is None or not os.path.isfile(path):
                 if logical in optional:
                     continue
                 missing.append(logical)
                 continue
-            hashes[logical] = sha256_file(path)
+            hashes[logical] = self._hash_cached(path)
         if missing:
             raise InputError(
                 "步骤 %s 缺少输入: %s" % (step.name, ", ".join(missing)),
@@ -254,7 +259,7 @@ class Runner:
                 try:
                     step = self.steps[spec.name]
                     params = self._effective_params(system, spec)
-                    hashes = self._input_hashes(
+                    hashes = self._check_inputs(
                         step, system, registry,
                         chain_prev=self._chain_prev(spec),
                     )
@@ -269,7 +274,14 @@ class Runner:
                         hashes,
                         mdp_info=mdp_info,
                     )
-                except Exception:
+                except InputError:
+                    # 输入缺失/不可读：算不出当前签名，直接判为需要重算。
+                    current = None
+                except Exception as exc:
+                    self.log.debug(
+                        "[%s] 计算 %s 的签名失败（视为已失效）: %s",
+                        system.name, spec.key, exc,
+                    )
                     current = None
                 if current != st.get("signature"):
                     st["status"] = "stale"

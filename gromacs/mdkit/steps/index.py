@@ -52,7 +52,7 @@ class IndexStep(Step):
             structure,
             protein_atoms,
             ligand_counts,
-            [l.name for l in ctx.system.ligands],
+            [lig.name for lig in ctx.system.ligands],
             out,
             self._ion_names(ctx),
         )

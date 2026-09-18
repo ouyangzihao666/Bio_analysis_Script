@@ -13,7 +13,6 @@ from __future__ import annotations
 import os
 
 from mdkit import gro, topology
-from mdkit.exceptions import ConfigError
 from mdkit.steps.base import Step
 
 

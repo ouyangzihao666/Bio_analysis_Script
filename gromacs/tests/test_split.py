@@ -9,7 +9,6 @@ from types import SimpleNamespace as NS
 from unittest.mock import patch
 
 from mdkit import gro, ligsplit
-from mdkit.cli import build_parser
 from mdkit.config import load_systems, load_workflow
 from mdkit.exceptions import ConfigError
 from mdkit.monitor import RunState

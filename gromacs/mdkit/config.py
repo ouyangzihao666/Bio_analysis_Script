@@ -344,8 +344,8 @@ class System:
             _require(
                 isinstance(raw_ligands, list), "体系 %s ligands 必须是列表" % self.name
             )
-            self.ligands: List[Ligand] = [Ligand(l, base_dir) for l in raw_ligands]
-        names = [l.name for l in self.ligands]
+            self.ligands: List[Ligand] = [Ligand(lig, base_dir) for lig in raw_ligands]
+        names = [lig.name for lig in self.ligands]
         _require(len(set(names)) == len(names), "体系 %s 配体名重复" % self.name)
         self.overrides: Dict[str, Dict[str, Any]] = data.get("overrides", {}) or {}
         _require(isinstance(self.overrides, dict), "体系 %s overrides 必须是映射" % self.name)
@@ -365,17 +365,17 @@ class System:
         for ligand in self.ligands:
             if not ligand.gmx_name:
                 ligand.finalize_names()
-        names = [l.name for l in self.ligands]
+        names = [lig.name for lig in self.ligands]
         _require(len(set(names)) == len(names), "体系 %s 配体名重复" % self.name)
         gmx_groups = {}
-        for l in self.ligands:
-            gmx_groups.setdefault(l.gmx_name, []).append(l)
+        for lig in self.ligands:
+            gmx_groups.setdefault(lig.gmx_name, []).append(lig)
         for gmx, grp in gmx_groups.items():
             if len(grp) == 1:
                 continue
-            for l in grp:
+            for lig in grp:
                 _require(
-                    l.from_complex and l.name.startswith(gmx + "_"),
+                    lig.from_complex and lig.name.startswith(gmx + "_"),
                     "体系 %s 存在映射到同一 GROMACS 分子名 %s 的不同配体"
                     % (self.name, gmx),
                 )
@@ -400,7 +400,7 @@ class System:
             "name": self.name,
             "protein": {"file": self.protein.chains[0] if not self.protein.is_multimer else None,
                         "chains": self.protein.chains if self.protein.is_multimer else None},
-            "ligands": [l.as_dict() for l in self.ligands],
+            "ligands": [lig.as_dict() for lig in self.ligands],
             "overrides": self.overrides,
             "slot": self.slot,
         }

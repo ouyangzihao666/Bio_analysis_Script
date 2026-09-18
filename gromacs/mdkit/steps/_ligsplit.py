@@ -3,11 +3,11 @@
 from __future__ import annotations
 
 import os
-from typing import Dict, List, Optional
+from typing import Dict, List
 
 from mdkit import gro, ligsplit
 from mdkit.config import Ligand
-from mdkit.exceptions import ChoiceError, ConfigError, StepError
+from mdkit.exceptions import ChoiceError, StepError
 from mdkit.steps.base import Step
 
 
@@ -23,7 +23,7 @@ class _LigandSplitStep(Step):
     def resolve_inputs(self, system, registry=None) -> list:
         if system.complex is not None:
             return []
-        return ["ligand_sdf:%s" % l.name for l in system.ligands]
+        return ["ligand_sdf:%s" % lig.name for lig in system.ligands]
 
     def _check_allowed(self, ctx) -> None:
         if not ctx.system.has_ligands:
@@ -149,7 +149,7 @@ class _LigandSplitStep(Step):
     def _expand_in_place(self, ctx, ligand: Ligand, assignments) -> None:
         """Replace one unexpanded multi-molecule ligand with per-molecule ones."""
         new_ligands = []
-        existing = {l.name for l in ctx.system.ligands}
+        existing = {lig.name for lig in ctx.system.ligands}
         for nm, idx in assignments:
             if nm in existing:
                 raise StepError(
@@ -171,7 +171,7 @@ class _LigandSplitStep(Step):
             "配体 %s 已按选择拆分为 %d 个分子: %s",
             ligand.name,
             len(new_ligands),
-            ", ".join(l.name for l in new_ligands),
+            ", ".join(lig.name for lig in new_ligands),
         )
 
     def run(self, ctx) -> None:

@@ -206,6 +206,19 @@ mdkit ctl exec stop -q ./batch/queue.json
 
 `mdkit new-step <name> [--dir DIR]` 生成脚手架。步骤需实现 `inputs/outputs/param_schema/run(ctx)`，gmx 必须走 `ctx.run_gmx()`，失败抛 `StepError`。若步骤需要多次出现（如 em 的 steep→cg 阶梯），声明 `chain_inputs = {"<本步骤输出逻辑名>": "<首次出现的默认输入逻辑名>"}`，并在 `run(ctx)`/`build_commands` 里用 `ctx.chain_input(own, fresh)` 取结构输入，后续出现会自动接续上一次输出。详见 `gromacs/CODEX.md`。
 
+## 测试与代码检查
+
+测试用 `unittest`，通过假 gmx/假 PyMOL 覆盖完整流程，不依赖真实 GROMACS：
+
+```bash
+cd gromacs
+python3 -m unittest discover -s tests -t . -q     # 全量
+python3 -m unittest tests.test_runner -v          # 单个模块
+ruff check .                                      # 代码检查（pip install ruff）
+```
+
+`pyproject.toml` 提供 `mdkit` 入口（`pip install -e gromacs` 后可省去手动 `export PATH`），ruff 配置为默认规则集（`E4/E7/E9/F`）。
+
 ## 旧脚本
 
 旧版 GROMACS 脚本已从当前分支移除（Git 历史与 Release 中可获取）。

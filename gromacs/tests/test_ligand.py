@@ -180,7 +180,7 @@ class LigandIntegrationTests(unittest.TestCase):
             "    ligands:\n      - {file: inputs/two.mol2, charge: 0}\n"
         )
         cfg = load_systems(systems_path)
-        names = [l.name for l in cfg.systems[0].ligands]
+        names = [lig.name for lig in cfg.systems[0].ligands]
         self.assertEqual(names, ["two"])
         self.assertTrue(cfg.systems[0].review_notes)
         code, data = self._run(

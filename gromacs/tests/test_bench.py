@@ -5,11 +5,10 @@ from __future__ import annotations
 import json
 import os
 import shlex
-import subprocess
 import unittest
 from unittest.mock import patch
 
-from mdkit.batch import SlotScheduler, parse_slots, slot_gpu
+from mdkit.batch import SlotScheduler, slot_gpu
 from mdkit.bench import load_suite, run_bench
 from mdkit.cliargs import merge_cli_options
 from mdkit.config import load_systems

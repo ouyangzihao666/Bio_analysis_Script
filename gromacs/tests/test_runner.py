@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import os
 import subprocess
 import sys
@@ -12,6 +11,7 @@ from contextlib import redirect_stdout
 from io import StringIO
 from unittest.mock import patch
 
+from mdkit import runner as runner_mod
 from mdkit.config import load_systems, load_workflow
 from mdkit.monitor import RunState
 from mdkit.progress import step_progress
@@ -190,8 +190,18 @@ steps:
             self.assertTrue(
                 os.path.isfile(stage_out), "mdrun tee 文件未生成: %s" % stage_out
             )
-            with open(stage_out, encoding="utf-8") as fh:
-                content = fh.read()
+            # tee 文件在 CommandRunner 打开时即存在，第一条进度要等子进程
+            # 启动后才写入（实测 20-35ms 的空窗）；只等文件存在会读到空内容。
+            content = ""
+            while time.time() < deadline:
+                try:
+                    with open(stage_out, encoding="utf-8") as fh:
+                        content = fh.read()
+                except OSError:
+                    content = ""
+                if "remaining wall clock time" in content:
+                    break
+                time.sleep(0.05)
             self.assertIn("remaining wall clock time", content)
 
             prog = None
@@ -411,6 +421,43 @@ class StepKeyResolutionTests(unittest.TestCase):
         self.assertEqual(_resolve_step_key(steps, "em#101"), "101_em")
         self.assertEqual(_resolve_step_key(steps, "101_em"), "101_em")
         self.assertIsNone(_resolve_step_key(steps, "em#102"))
+
+
+class InputHashCacheTests(unittest.TestCase):
+    """输入哈希缓存：同一文件按 (路径, size, mtime) 只算一次。"""
+
+    def setUp(self):
+        self.ws = TempWorkspace()
+        self.runner = Runner.__new__(Runner)
+        self.runner._hash_cache = {}
+
+    def tearDown(self):
+        self.ws.cleanup()
+
+    def test_same_file_hashed_once(self):
+        path = self.ws.write("inputs/a.txt", "hello")
+        calls = []
+        real = runner_mod.sha256_file
+
+        def counting(p):
+            calls.append(p)
+            return real(p)
+
+        with patch.object(runner_mod, "sha256_file", counting):
+            first = self.runner._hash_cached(path)
+            second = self.runner._hash_cached(path)
+        self.assertEqual(first, second)
+        self.assertEqual(len(calls), 1)
+
+    def test_changed_file_rehashed(self):
+        path = self.ws.write("inputs/b.txt", "one")
+        first = self.runner._hash_cached(path)
+        time.sleep(0.01)
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write("two")
+        os.utime(path, (time.time() + 1, time.time() + 1))
+        second = self.runner._hash_cached(path)
+        self.assertNotEqual(first, second)
 
 
 class StepExtraArgsTests(unittest.TestCase):

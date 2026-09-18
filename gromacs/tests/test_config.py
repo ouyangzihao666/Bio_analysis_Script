@@ -8,7 +8,7 @@ import unittest
 from mdkit.config import load_systems, load_workflow
 from mdkit.exceptions import ConfigError
 from mdkit.runner import effective_params
-from mdkit.steps import load_steps
+from mdkit.steps import load_builtin_steps, load_steps
 
 from tests.helpers import TempWorkspace
 
@@ -234,9 +234,11 @@ class ConfigTests(unittest.TestCase):
         )
         cfg = load_systems(path)
         system = cfg.systems[0]
-        self.assertEqual([l.name for l in system.ligands], ["UNK_501", "UNK_502"])
-        self.assertEqual([l.gmx_name for l in system.ligands], ["UNK", "UNK"])
-        self.assertTrue(all(l.from_complex for l in system.ligands))
+        self.assertEqual(
+            [lig.name for lig in system.ligands], ["UNK_501", "UNK_502"]
+        )
+        self.assertEqual([lig.gmx_name for lig in system.ligands], ["UNK", "UNK"])
+        self.assertTrue(all(lig.from_complex for lig in system.ligands))
 
     def test_complex_block_count_mismatch_rejected(self):
         self.ws.write(
@@ -348,6 +350,60 @@ class ConfigTests(unittest.TestCase):
             [g.gate_ref for g in wf.virtual_gates()],
             ["manual_check#5", "manual_check#1", "manual_check#2"],
         )
+
+
+class StepLoadingTests(unittest.TestCase):
+    """load_steps 缓存与 sys.modules 注册：重复调用不应重新 exec。"""
+
+    def setUp(self):
+        self.ws = TempWorkspace()
+
+    def tearDown(self):
+        self.ws.cleanup()
+
+    def test_repeated_load_returns_same_instances(self):
+        first = load_steps(None)
+        second = load_steps(None)
+        self.assertIs(first["em"], second["em"])
+
+    def test_builtin_modules_registered_in_sys_modules(self):
+        import sys
+
+        load_steps(None)
+        # em/nvt/npt/md 的实现位于 simulation 模块
+        self.assertIn("mdkit.steps.simulation", sys.modules)
+        self.assertIn("mdkit.steps.box", sys.modules)
+
+    def test_external_step_cached_and_registered(self):
+        import sys
+
+        steps_dir = os.path.join(self.ws.root, "ext_steps")
+        os.makedirs(steps_dir)
+        with open(os.path.join(steps_dir, "my_step.py"), "w", encoding="utf-8") as fh:
+            fh.write(
+                "from mdkit.steps.base import Step\n"
+                "class MyStep(Step):\n"
+                "    name = 'my_step'\n"
+                "    outputs = [('x', 'x.txt', False)]\n"
+            )
+        first = load_steps(steps_dir)
+        second = load_steps(steps_dir)
+        self.assertIs(first["my_step"], second["my_step"])
+        self.assertIn("mdkit_external_my_step", sys.modules)
+
+    def test_external_merge_does_not_pollute_builtin_cache(self):
+        steps_dir = os.path.join(self.ws.root, "ext_steps2")
+        os.makedirs(steps_dir)
+        with open(os.path.join(steps_dir, "other.py"), "w", encoding="utf-8") as fh:
+            fh.write(
+                "from mdkit.steps.base import Step\n"
+                "class OtherStep(Step):\n"
+                "    name = 'other_step'\n"
+                "    outputs = [('y', 'y.txt', False)]\n"
+            )
+        load_steps(steps_dir)
+        self.assertNotIn("other_step", load_builtin_steps())
+        self.assertNotIn("other_step", load_steps(None))
 
 
 if __name__ == "__main__":
