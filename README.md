@@ -22,6 +22,19 @@ conda env create -f gromacs/environment.yml
 conda activate mdkit
 ```
 
+创建环境时会把 mdkit 以可编辑方式装进该环境，`mdkit` 命令随 `conda activate` 一起可用，不需要手动 `export PATH`。
+
+若环境是早先创建的（没有这行），在仓库里补装一次即可：
+
+```bash
+conda activate mdkit
+pip install -e gromacs          # 用 -e（可编辑），见下
+```
+
+必须用可编辑安装：内置 mdp 模板（`gromacs/configs/mdp`）与 `batch`/`watch` 调用的启动脚本（`gromacs/mdkit/mdkit`）在 Python 包目录之外，非可编辑安装（`pip install ./gromacs`）会把包复制进 site-packages，运行时找不到这两样（表现为 `内置 mdp 模板不存在: minim`）。
+
+不想装也可以直接把目录加进 PATH：`export PATH=$PWD/gromacs/mdkit:$PATH`。
+
 GROMACS 需在 PATH 中：可使用系统安装的 gmx，或 `conda install -c conda-forge gromacs` 安装 CPU 版。
 
 ## 快速开始
@@ -30,7 +43,6 @@ GROMACS 需在 PATH 中：可使用系统安装的 gmx，或 `conda install -c c
 cd gromacs
 conda env create -f environment.yml
 conda activate mdkit
-export PATH=$PWD/mdkit:$PATH          # 把 mdkit 目录加入 PATH
 
 mdkit doctor                           # 环境检查
 mdkit plan -w configs/workflow_protein.yaml -s configs/systems_example.yaml --work-dir ./result
