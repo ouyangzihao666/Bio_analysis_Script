@@ -34,7 +34,8 @@ from mdkit.steps import load_steps
 from mdkit.gmx import CommandRunner
 from mdkit.io import emit
 from mdkit.progress import step_progress
-from mdkit.steps.base import StepContext
+from mdkit.planscript import render_system_script, write_plan_scripts
+from mdkit.steps.base import StepContext, action_record as base_action_record
 
 
 EXIT_OK = 0
@@ -98,7 +99,8 @@ def cmd_doctor(args, log) -> int:
     return report["exit_code"]
 
 
-def cmd_plan(args, log) -> int:
+def _plan_data(args, log) -> dict:
+    """构造 plan 结构：每一步的目录、参数、输入、动作与输出。"""
     workflow, systems_cfg, work_dir = _load_pair(args)
     steps = load_steps(workflow.resolve_steps_dir())
     for spec in workflow.steps:
@@ -127,6 +129,7 @@ def cmd_plan(args, log) -> int:
             params = effective_params(workflow, steps, system, spec)
             if spec.virtual:
                 rec = {
+                    "key": None,
                     "step": spec.name,
                     "gate": spec.gate_ref,
                     "dir": None,
@@ -136,10 +139,8 @@ def cmd_plan(args, log) -> int:
                 steps_out.append(rec)
                 continue
             step_dir = step_dir_for(workflow, work_dir, system.name, spec)
-            chain_prev = any(
-                s.name == spec.name and s.index != spec.index
-                for s in workflow.steps
-            )
+            stage_dir = os.path.join(step_dir, workflow.stage_name)
+            chain_prev = workflow.chain_prev(spec)
             inputs = {}
             if step.chain_inputs:
                 resolved = step.resolve_inputs(
@@ -158,10 +159,13 @@ def cmd_plan(args, log) -> int:
                 else:
                     inputs[logical] = "未找到"
             rec = {
+                "key": spec.key,
                 "step": spec.name,
                 "dir": step_dir,
                 "params": params,
                 "inputs": inputs,
+                "description": step.description,
+                "stage_name": workflow.stage_name,
             }
             if "mdp" in params:
                 rec["mdp"] = {
@@ -172,6 +176,8 @@ def cmd_plan(args, log) -> int:
                     ),
                 }
             rec["commands"] = []
+            rec["actions"] = []
+            rec["notes"] = []
             plan_ctx = None
             try:
                 plan_ctx = StepContext(
@@ -179,23 +185,34 @@ def cmd_plan(args, log) -> int:
                     step=step,
                     params=params,
                     step_dir=step_dir,
-                    cwd=step_dir,
+                    # 与 runner 一致：命令在临时工作区里执行，产物再搬回步骤目录
+                    cwd=stage_dir,
                     registry=registry,
                     cmd=CommandRunner(log, dry_run=True),
                     log=log,
                     mdp_dir=workflow.resolve_mdp_dir(_builtin_mdp_dir()),
+                    dry_run=True,
                     run_dir=work_dir,
                     workflow=workflow,
                     steps=steps,
                     chain_prev=chain_prev,
                 )
-                for item in step.build_commands(plan_ctx):
-                    kind, argv, stdin = item[0], item[1], item[2]
-                    prefix = "gmx " if kind == "gmx" else ""
+                # 与 runner 共用 actions：命令含透传的 extra_args，
+                # 纯 Python 处理按模块级函数记录。
+                for action in step.actions(plan_ctx):
+                    rec["actions"].append(
+                        base_action_record(action, cwd=plan_ctx.cwd)
+                    )
+                    if action[0] == "py":
+                        continue
+                    _kind, argv, stdin = action[0], action[1], action[2]
+                    prefix = "gmx " if action[0] == "gmx" else ""
                     line = prefix + CommandRunner.quote(argv)
                     if stdin:
                         line += "   <<< %r" % stdin.strip()
                     rec["commands"].append(line)
+                if not rec["actions"]:
+                    rec["notes"].append("该步骤没有需要执行的外部命令或文件处理")
             except Exception as exc:
                 rec["commands_note"] = "（无法解析命令: %s）" % exc
             # Register this step's outputs so downstream steps can resolve.
@@ -203,27 +220,39 @@ def cmd_plan(args, log) -> int:
                 fname = tpl.format(system=system.name)
                 registry.set(logical, os.path.join(step_dir, fname), producer=spec.name)
             if plan_ctx is not None:
-                for logical, rel in plan_ctx.outputs_map()[0].items():
+                outputs, optional, in_place = plan_ctx.outputs_map()
+                rec["outputs"] = {
+                    logical: {
+                        "rel": rel,
+                        "optional": bool(optional.get(logical)),
+                        "in_place": logical in in_place,
+                    }
+                    for logical, rel in outputs.items()
+                }
+                for logical, rel in outputs.items():
                     registry.set(
                         logical, os.path.join(step_dir, rel), producer=spec.name
-                    )
-            if spec.name == "ligand_prep" and system.has_ligands:
-                for ligand in system.ligands:
-                    registry.set(
-                        "ligand_gro:%s" % ligand.name,
-                        os.path.join(step_dir, "%s_GMX.gro" % ligand.name),
-                        producer=spec.name,
-                    )
-                    registry.set(
-                        "ligand_itp:%s" % ligand.name,
-                        os.path.join(step_dir, "%s_GMX.itp" % ligand.name),
-                        producer=spec.name,
                     )
             steps_out.append(rec)
         result["systems"].append({"name": system.name, "steps": steps_out})
         result["systems"][-1]["review_notes"] = getattr(
             system, "review_notes", []
         )
+    return result
+
+
+def cmd_plan(args, log) -> int:
+    result = _plan_data(args, log)
+    script_dir = getattr(args, "script_dir", "")
+    if script_dir:
+        write_plan_scripts(result, script_dir, log)
+        return EXIT_OK
+    if getattr(args, "script", False):
+        for sys_rec in result["systems"]:
+            print(render_system_script(
+                sys_rec, result["workflow"], result["work_dir"]
+            ), end="")
+        return EXIT_OK
     if args.json:
         emit(result, True)
     else:
@@ -734,6 +763,12 @@ class __CLASS__(Step):
         # out = ctx.register_output("my_out", "{system}_my_out.dat".format(system=ctx.system.name))
         # with open(out, "w") as fh:
         #     fh.write("hello\\n")
+        #
+        # 纯 Python 处理请写成模块级函数，并在 actions() 里声明后由这里
+        # 调用 self.execute(ctx)：
+        #     def actions(self, ctx):
+        #         return [("py", my_helper, (out,), {})] + super().actions(ctx)
+        # 这样 mdkit plan --script 生成的脚本才能复现同一步骤。
         raise NotImplementedError("请实现 %s.run()" % self.name)
 '''
 
@@ -764,6 +799,15 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("-s", "--systems", required=True)
     p.add_argument("--system", action="append")
     p.add_argument("--work-dir")
+    p.add_argument(
+        "--script",
+        action="store_true",
+        help="输出可直接执行的 bash 脚本（按步骤分段，含目录准备与提交）",
+    )
+    p.add_argument(
+        "--script-dir",
+        help="把每个体系的脚本写入该目录（<体系>.sh）",
+    )
     p.add_argument("--json", action="store_true")
     p.set_defaults(func=cmd_plan)
 

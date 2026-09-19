@@ -185,6 +185,16 @@ class WorkflowConfig:
                 return s
         return None
 
+    def chain_prev(self, spec: StepSpec) -> bool:
+        """该步骤是否为同名步骤的后续出现（后续出现接续上一次输出）。
+
+        runner 与 plan 共用，避免两处对「同名首次出现」的判断不一致。
+        """
+        for s in self.steps:
+            if s.name == spec.name:
+                return s.index != spec.index
+        return False
+
     def step_by_key(self, key: str) -> Optional[StepSpec]:
         for s in self.steps:
             if s.key == key:

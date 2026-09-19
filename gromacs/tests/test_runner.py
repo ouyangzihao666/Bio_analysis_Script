@@ -119,6 +119,47 @@ steps:
         self.assertEqual(os.path.getmtime(md_gro), before)
         self.assertEqual(data2["systems"]["protA"]["status"], "done")
 
+    def test_rendered_mdp_lands_in_step_dir(self):
+        """渲染后的 mdp 落在步骤目录并登记为输出，grompp 直接读它。"""
+        systems_path = self._one_system()
+        code, data = self._run(systems_path)
+        self.assertEqual(code, 0)
+        run_dir = os.path.join(self.ws.root, "result")
+        em_dir = os.path.join(run_dir, "protA", "06_em")
+        mdp = os.path.join(em_dir, "minim.mdp")
+        self.assertTrue(os.path.isfile(mdp), "渲染的 mdp 未落到步骤目录")
+        outputs = data["systems"]["protA"]["steps"]["06_em"]["outputs"]
+        self.assertIn("mdp", outputs)
+        self.assertEqual(outputs["mdp"]["path"], mdp)
+        self.assertGreater(outputs["mdp"]["size"], 0)
+        # 步骤目录里必须留下 mdp，而不是随 stage 一起被清掉
+        self.assertFalse(os.path.isdir(os.path.join(em_dir, ".stage")))
+        with open(mdp, encoding="utf-8") as fh:
+            self.assertIn("nsteps", fh.read())
+        # grompp -f 指向步骤目录下的 mdp（不是 .stage）
+        grompp = [
+            c for c in data["systems"]["protA"]["steps"]["06_em"]["commands"]
+            if "grompp" in c
+        ][0]
+        self.assertIn(mdp, grompp)
+
+    def test_mdp_overrides_reach_rendered_file(self):
+        """mdp_overrides 真正写进步骤目录里的 mdp。"""
+        self.ws.write(
+            "workflow.yaml",
+            open(self.workflow_path, encoding="utf-8").read().replace(
+                "  - step: em",
+                "  - step: em\n    params:\n      mdp_overrides:\n        nsteps: 777",
+            ),
+        )
+        systems_path = self._one_system()
+        code, _data = self._run(systems_path)
+        self.assertEqual(code, 0)
+        mdp = os.path.join(self.ws.root, "result", "protA", "06_em", "minim.mdp")
+        with open(mdp, encoding="utf-8") as fh:
+            lines = [line.strip() for line in fh.read().splitlines()]
+        self.assertIn("nsteps = 777", lines)
+
     def test_mdp_param_change_reruns_step(self):
         systems_path = self._one_system()
         code, data = self._run(systems_path)

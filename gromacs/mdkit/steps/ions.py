@@ -46,11 +46,15 @@ class IonsStep(Step):
         }
 
     def run(self, ctx) -> None:
+        self.execute(ctx)
+
+    def actions(self, ctx):
         top = ctx.get_input("solvated_top")
         ions_top = ctx.register_output("ions_top", "%s_ions.top" % ctx.system.name)
-        topology.absolutize_includes(top, ions_top)
-        ctx.render_mdp(ctx.params["mdp"], ctx.params["mdp_overrides"], "ions.mdp")
-        self.exec_commands(ctx)
+        return [
+            ("py", topology.absolutize_includes, (top, ions_top), {}),
+            ctx.mdp_action(ctx.params["mdp"], ctx.params["mdp_overrides"], "ions.mdp"),
+        ] + list(super().actions(ctx))
 
     def build_commands(self, ctx):
         solv = ctx.get_input("solv_gro")
@@ -59,7 +63,7 @@ class IonsStep(Step):
         )
         ions_top = ctx.register_output("ions_top", "%s_ions.top" % ctx.system.name)
         ions_tpr = ctx.register_output("ions_tpr", "%s_ions.tpr" % ctx.system.name)
-        mdp_path = ctx.path("ions.mdp")
+        mdp_path = ctx.mdp_path("ions.mdp")
         genion = [
             "genion",
             "-s",

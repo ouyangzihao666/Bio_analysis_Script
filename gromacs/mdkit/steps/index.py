@@ -7,6 +7,20 @@ from mdkit.exceptions import StepError
 from mdkit.steps.base import Step
 
 
+def build_index(structure_gro, protein_gro, ligand_gros, ligand_names, out, ion_names):
+    """按蛋白/各配体原子数生成索引组（模块级：脚本可直接调用）。"""
+    protein_atoms = gro.read_gro(protein_gro)["natoms"]
+    ligand_counts = [gro.read_gro(p)["natoms"] for p in ligand_gros]
+    return gro.build_index(
+        structure_gro,
+        protein_atoms,
+        ligand_counts,
+        ligand_names,
+        out,
+        ion_names,
+    )
+
+
 class IndexStep(Step):
     name = "index"
     version = "1.0"
@@ -35,28 +49,36 @@ class IndexStep(Step):
         return (pos, neg)
 
     def run(self, ctx) -> None:
+        self.execute(ctx)
+        ctx.log.info("索引生成完成: %s", ctx.output_path("index_ndx"))
+
+    def actions(self, ctx):
         structure = ctx.get_input("ions_gro")
         protein_gro = ctx.get_input("processed_gro")
-        protein_atoms = gro.read_gro(protein_gro)["natoms"]
-        ligand_counts = []
+        ligand_gros = []
         if ctx.system.has_ligands:
-            complex_gro = ctx.get_input("complex_gro")
-            merged = gro.read_gro(complex_gro)
+            # complex_gro 只用于校验原子数（旧实现读后未使用），保留读取。
+            ctx.get_input("complex_gro")
             for ligand in ctx.system.ligands:
-                ligand_gro = ctx.registry.require(
-                    "ligand_gro:%s" % ligand.name, self.name
+                ligand_gros.append(
+                    ctx.registry.require("ligand_gro:%s" % ligand.name, self.name)
                 )
-                ligand_counts.append(gro.read_gro(ligand_gro)["natoms"])
         out = ctx.register_output("index_ndx", "%s.ndx" % ctx.system.name)
-        n = gro.build_index(
-            structure,
-            protein_atoms,
-            ligand_counts,
-            [lig.name for lig in ctx.system.ligands],
-            out,
-            self._ion_names(ctx),
-        )
-        ctx.log.info("索引生成完成（%d 原子）: %s", n, out)
+        return [
+            (
+                "py",
+                build_index,
+                (
+                    structure,
+                    protein_gro,
+                    ligand_gros,
+                    [lig.name for lig in ctx.system.ligands],
+                    out,
+                    self._ion_names(ctx),
+                ),
+                {},
+            )
+        ]
 
     def resolve_inputs(self, system, registry=None) -> list:
         logicals = list(self.inputs)

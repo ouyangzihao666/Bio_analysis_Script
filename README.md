@@ -43,6 +43,8 @@ mdkit run -w configs/workflow_analysis.yaml -s configs/systems_example.yaml --wo
 `plan` 按工作流顺序打印每一步将执行的**真实命令**（无副作用）；`status` 对运行中的 mdrun 显示 `step 2780000/5000000 (55.6%), t=5560.0 ps`，`--json` 输出含 `progress`。
 `status` 也可直接指向 run 的父目录（如 `bench` 的 `<work-dir-base>/<测试>/`），会自动发现其下所有 run 并逐个显示。
 
+`plan --script` 把同样的内容输出成**可直接执行的 bash 脚本**（按步骤分段，含目录准备、mdp 渲染、外部命令、产物提交与注释）；`plan --script-dir DIR` 写入 `DIR/<体系>.sh` 并加上可执行权限，可以逐个体系 `bash DIR/<体系>.sh` 手动执行或改成自己的流程。脚本里的命令与 `mdkit run` 走同一份定义，实时 Python 处理通过 `python3 -m mdkit.call <模块> <函数>` 调用步骤模块里的同名函数。注意脚本不写 `run_status.json`，因此不支持 `status` 查询、签名失效检测与 `-cpi` 断点续跑，这些能力请用 `mdkit run`。
+
 ## 配置
 
 - `workflow.yaml`：`failure_policy: continue|stop`（默认 continue）、`layout: per_step|flat`、可选 `stage_name`（临时工作区目录名，默认 `.stage`）、`mdp_dir`、`steps` 列表；`defaults` / 步骤 `params` / 体系 `overrides` 三层参数合并。
@@ -175,6 +177,7 @@ mdkit ctl exec stop -q ./batch/queue.json
 - 步骤状态按“出现键”记录：同名步骤多次出现（如 `08_em`、`09_em`）时，每个出现有独立状态与签名，互不覆盖；旧版按步骤名存储的 run_status 会在下次运行时自动迁移（同名第一次出现继承旧状态）
 - 签名溯源：步骤出现键 + 版本 + 参数哈希（含 mdp 覆盖）+ mdp 模板内容哈希 + 输入文件哈希；配置、模板或输入变化自动使下游失效重算（注意：此改动会使升级前已完成的运行首次重跑时重算一次）。`on_failure`（失败处置策略）不影响计算结果，已排除在签名之外：改 `auto`/`pause` 不会让已完成步骤失效
 - 输出溯源记录：每个输出记 `path` / `size` / `mtime`；文件不超过 `OUTPUT_HASH_MAX_BYTES`（默认 64 MiB）时另记 `sha256`，更大的文件（如生产轨迹）只记 size/mtime，避免每次提交都对上百 GB 文件做一次无用哈希
+- mdp 落盘：每步渲染后的 mdp（`minim.mdp`/`nvt.mdp`/`ions.mdp` …）直接写在步骤目录并登记为步骤输出（键名 `mdp`），`grompp -f` 指向它；因此每步真正用了哪些参数可直接查 `run_status.json` 或步骤目录，不再只存在于临时工作区
 - 同名步骤链式：声明 `chain_inputs`（如 `{"em_gro": "ions_gro"}`）后，同名步骤后续出现自动接续上一次的输出（em/nvt/npt/md 已内置），保证 steep→cg→… 阶梯真正串起来
 
 ## 提示词模板（交给 AI/agent）
@@ -205,6 +208,22 @@ mdkit ctl exec stop -q ./batch/queue.json
 ## 开发新步骤
 
 `mdkit new-step <name> [--dir DIR]` 生成脚手架。步骤需实现 `inputs/outputs/param_schema/run(ctx)`，gmx 必须走 `ctx.run_gmx()`，失败抛 `StepError`。若步骤需要多次出现（如 em 的 steep→cg 阶梯），声明 `chain_inputs = {"<本步骤输出逻辑名>": "<首次出现的默认输入逻辑名>"}`，并在 `run(ctx)`/`build_commands` 里用 `ctx.chain_input(own, fresh)` 取结构输入，后续出现会自动接续上一次输出。详见 `gromacs/CODEX.md`。
+
+步骤若含纯 Python 处理（合并结构、改拓扑、生成索引等），把这段逻辑写成**模块级函数**并在 `actions(ctx)` 里声明，`run()` 调用 `self.execute(ctx)` 执行同一份声明：
+
+```python
+def merge_structure(protein_gro, ligand_gros, out_gro, title) -> dict: ...
+
+class MyStep(Step):
+    def run(self, ctx) -> None:
+        self.execute(ctx)
+
+    def actions(self, ctx):
+        # ("cmd", argv, stdin, timeout) 外部命令；("py", func, args, kwargs) Python 处理
+        return [("py", merge_structure, (gro_in, lig_gros, out, name), {})] + super().actions(ctx)
+```
+
+这样 `mdkit plan --script` 生成的脚本能按同样的调用复现这一步（参数只用路径/字符串/数字/列表/字典等可序列化值），脚本与 `mdkit run` 不会出现两套逻辑。
 
 ## 测试与代码检查
 

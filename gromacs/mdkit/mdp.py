@@ -43,13 +43,12 @@ def resolve_template(spec: str, mdp_dir: str) -> str:
     return p
 
 
-def render_mdp(template_path: str, overrides: Optional[dict], out_path: str) -> dict:
-    """Render a template plus overrides into ``out_path``.
+def render_mdp_text(template_path: str, overrides: Optional[dict]):
+    """Render template + overrides; return ``(text, metadata)``.
 
-    Returns metadata dict: {template, template_sha256, overrides}.
-    ``overrides`` reports every requested override that ended up in the
-    rendered file, whether it replaced an existing template line or was
-    appended. Never modifies the template itself.
+    ``metadata['overrides']`` reports every requested override that ended up
+    in the rendered file, whether it replaced an existing template line or
+    was appended. Never modifies the template itself.
     """
     with open(template_path, "r", encoding="utf-8") as fh:
         text = fh.read()
@@ -72,11 +71,26 @@ def render_mdp(template_path: str, overrides: Optional[dict], out_path: str) -> 
         applied[key] = rendered_value
         new_lines.append("%s = %s" % (key, rendered_value))
     rendered = "\n".join(new_lines) + "\n"
-    os.makedirs(os.path.dirname(os.path.abspath(out_path)), exist_ok=True)
-    with open(out_path, "w", encoding="utf-8") as fh:
-        fh.write(rendered)
-    return {
+    info = {
         "template": os.path.abspath(template_path),
         "template_sha256": sha256_text(text),
         "overrides": applied,
     }
+    return rendered, info
+
+
+def mdp_metadata(template_path: str, overrides: Optional[dict]) -> dict:
+    """Metadata of the rendered mdp without writing anything (plan/dry-run)."""
+    return render_mdp_text(template_path, overrides)[1]
+
+
+def render_mdp(template_path: str, overrides: Optional[dict], out_path: str) -> dict:
+    """Render a template plus overrides into ``out_path``.
+
+    Returns metadata dict: {template, template_sha256, overrides}.
+    """
+    rendered, info = render_mdp_text(template_path, overrides)
+    os.makedirs(os.path.dirname(os.path.abspath(out_path)), exist_ok=True)
+    with open(out_path, "w", encoding="utf-8") as fh:
+        fh.write(rendered)
+    return info

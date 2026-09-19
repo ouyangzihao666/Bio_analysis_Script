@@ -14,6 +14,8 @@
 - 同名步骤链式：em/nvt/npt/md 内置 `chain_inputs`，多次出现时自动接续上一次输出（steep→cg→…），`--from` 也可用 `em#2` 精确续跑
 - `mdkit status --json` 对运行中的 mdrun 注入 `progress`：`{step, time_ps, nsteps, percent}`
 - 运行目录：`work_dir`（来自 systems.yaml `work_dir` 或 `--work-dir`），状态文件 `run_status.json`，锁文件 `.mdkit.lock`
+- 渲染后的 mdp 是步骤输出：每步的 `minim.mdp`/`nvt.mdp`/`ions.mdp` 等写在步骤目录（`run_status.json` 中该步 `outputs.mdp`），`grompp -f` 指向它；改 `mdp_overrides` 会让该步签名变化并重算
+- `plan --script` / `--script-dir` 输出可执行 bash 脚本（按步骤分段：目录准备 → mdp 渲染/纯 Python 处理 → 外部命令 → 提交产物）。脚本与 `mdkit run` 共用同一份命令与处理函数定义，但不写 `run_status.json`，因此没有签名失效检测与 `-cpi` 续跑；需要这些能力仍用 `mdkit run`
 - 拆分步骤：`split_complex`（PyMOL，复合物→蛋白+内嵌配体）、`split_ligand`（确定性解析器）、`pymol_split_ligand`（PyMOL 配体拆分），输出 logical 分别为 `split_protein_pdb`/`split_ligand_pdb:<name>` 与 `ligand_mol:<name>`；`protein_prep`/`ligand_prep` 自动优先消费拆分产物
 - 等待选择：步骤抛 `ChoiceError` 时进入 `awaiting_input` 并记录 `st["choice"]`（question+candidates），用 `ctl retry <system> <step> --select <key>` 回答；回答写入 `st["choice_answer"]` 并在重跑时注入步骤
 - 离子索引：`ions` 步骤的 `positive_ion`/`negative_ion` 为必要参数（无默认值），`index` 步骤据此生成 `Ion` 索引组
@@ -26,6 +28,8 @@ mdkit doctor --json
 
 # 1. 规划：确认步骤、目录、参数、mdp 与每条真实命令（不产生副作用）
 mdkit plan -w configs/workflow_complex.yaml -s configs/systems.yaml --json
+#    需要人工逐步执行时，输出可直接运行的脚本（<输出目录>/<体系>.sh）
+mdkit plan -w configs/workflow_complex.yaml -s configs/systems.yaml --script-dir ./plan_scripts
 
 # 2. 执行（可与 tmux 结合；同一 run 目录只允许一个执行进程）
 mdkit run -w configs/workflow_complex.yaml -s configs/systems.yaml --json

@@ -32,46 +32,51 @@ class TrajCorrectStep(Step):
     env_requirements = ["gmx"]
 
     def run(self, ctx) -> None:
-        tpr = ctx.get_input("md_tpr")
+        self.execute(ctx)
+        ctx.log.info("轨迹校正完成（%s）", ctx.params["method"])
+
+    def actions(self, ctx):
+        """pbc_none 只做文件复制；其余先跑 trjconv，再收尾搬移/清理。"""
         gro_in = ctx.get_input("md_gro")
-        ndx = ctx.get_input("index_ndx")
-        xtc = ctx.registry.get("md_xtc")
-        if not xtc or not os.path.isfile(xtc):
-            raise StepError("未找到生产轨迹 md_xtc，无法执行轨迹校正")
         system = ctx.system.name
         method = ctx.params["method"]
-
+        xtc = ctx.registry.get("md_xtc")
+        if not xtc or (not ctx.dry_run and not os.path.isfile(xtc)):
+            if ctx.dry_run:
+                # plan：上游还没产出轨迹，本步骤先不展示（避免列出无法执行的搬移）
+                return []
+            raise StepError("未找到生产轨迹 md_xtc，无法执行轨迹校正")
         corrected_xtc = ctx.register_output(
             "corrected_xtc", "%s_md_corrected.xtc" % system
         )
         corrected_gro = ctx.register_output(
             "corrected_gro", "%s_md_corrected.gro" % system
         )
-
         if method == "pbc_none":
-            _copy_file(xtc, corrected_xtc)
-            _copy_file(gro_in, corrected_gro)
-            ctx.log.info("pbc_none：直接复制原始轨迹")
-            return
+            return [
+                ("py", copy_file, (xtc, corrected_xtc), {}),
+                ("py", copy_file, (gro_in, corrected_gro), {}),
+            ]
 
-        whole = ctx.path("%s_temp_whole.xtc" % system)
-        first = ctx.path("%s_first_frame.gro" % system)
+        actions = list(super().actions(ctx))
         nojump = ctx.path("%s_temp_nojump.xtc" % system)
-        self.exec_commands(ctx)
         if method == "pbc_nojump":
-            os.replace(nojump, corrected_xtc)
-            _copy_file(gro_in, corrected_gro)
-        for tmp in (whole, first, nojump):
-            if os.path.isfile(tmp):
-                ctx.remove_temp(os.path.basename(tmp))
-        ctx.log.info("轨迹校正完成（%s）", method)
+            actions.append(("py", move_file, (nojump, corrected_xtc), {}))
+            actions.append(("py", copy_file, (gro_in, corrected_gro), {}))
+        temps = [
+            ctx.path("%s_temp_whole.xtc" % system),
+            ctx.path("%s_first_frame.gro" % system),
+            nojump,
+        ]
+        actions.append(("py", remove_files, (temps,), {}))
+        return actions
 
     def build_commands(self, ctx):
         tpr = ctx.get_input("md_tpr")
         gro_in = ctx.get_input("md_gro")
         ndx = ctx.get_input("index_ndx")
         xtc = ctx.registry.get("md_xtc")
-        if not xtc or (not ctx.registry.preview_mode and not os.path.isfile(xtc)):
+        if not xtc or (not ctx.dry_run and not os.path.isfile(xtc)):
             return []
         system = ctx.system.name
         method = ctx.params["method"]
@@ -107,6 +112,17 @@ class TrajCorrectStep(Step):
         return cmds
 
 
-def _copy_file(src: str, dst: str) -> None:
+def copy_file(src: str, dst: str) -> None:
+    """逐字节复制（模块级：脚本可直接调用）。"""
     with open(src, "rb") as fh_in, open(dst, "wb") as fh_out:
         fh_out.write(fh_in.read())
+
+
+def move_file(src: str, dst: str) -> None:
+    os.replace(src, dst)
+
+
+def remove_files(paths) -> None:
+    for path in paths:
+        if os.path.isfile(path):
+            os.remove(path)

@@ -23,12 +23,16 @@ class SolvateStep(Step):
     env_requirements = ["gmx"]
 
     def run(self, ctx) -> None:
+        self.execute(ctx)
+
+    def actions(self, ctx):
         top = ctx.registry.require_top(self.name)
         solv_top = ctx.register_output(
             "solvated_top", "%s_solv.top" % ctx.system.name
         )
-        topology.absolutize_includes(top, solv_top)
-        self.exec_commands(ctx)
+        return [
+            ("py", topology.absolutize_includes, (top, solv_top), {})
+        ] + [tuple(item) for item in super().actions(ctx)]
 
     def build_commands(self, ctx):
         box = ctx.get_input("box_gro")

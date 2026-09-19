@@ -116,10 +116,7 @@ class Runner:
 
     def _chain_prev(self, spec) -> bool:
         """同名步骤多次出现时，后续出现接续上一次输出。"""
-        for s in self.workflow.steps:
-            if s.name == spec.name:
-                return s.index != spec.index
-        return False
+        return self.workflow.chain_prev(spec)
 
     def _registry(self, system, data) -> FileRegistry:
         registry = FileRegistry(
@@ -416,8 +413,8 @@ class Runner:
             started = time.time()
             try:
                 step.run(run_ctx)
-                outputs_map, optional_map = run_ctx.outputs_map()
-                final = tx.commit(outputs_map, optional_map)
+                outputs_map, optional_map, in_place = run_ctx.outputs_map()
+                final = tx.commit(outputs_map, optional_map, in_place)
                 out_records = {}
                 for logical, path in final.items():
                     out_records[logical] = output_record(path)

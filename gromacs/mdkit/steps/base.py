@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import shlex
+import sys
 from typing import Dict, List, Optional
 
 from mdkit import mdp as mdp_mod
@@ -139,34 +140,75 @@ class Step:
 
     def exec_commands(self, ctx: "StepContext") -> None:
         """Execute the commands built by ``build_commands``."""
+        for item in self.render_commands(ctx):
+            self.run_command(ctx, item)
+
+    def run_command(self, ctx: "StepContext", item) -> None:
+        kind, argv, stdin, timeout = item
+        if kind == "gmx":
+            ctx.run_gmx(
+                argv,
+                stdin_text=stdin,
+                timeout=timeout,
+                tee_path=_mdrun_tee(ctx, argv),
+            )
+        else:
+            ctx.run_cmd(argv, stdin_text=stdin, timeout=timeout)
+
+    def actions(self, ctx: "StepContext") -> list:
+        """本步骤的有序动作，供 ``execute`` 与 ``plan`` 脚本共用。
+
+        - ``("gmx"|"cmd", argv, stdin, timeout)``：外部命令
+        - ``("py", func, args, kwargs)``：纯 Python 处理。``func`` 必须是
+          模块级独立函数，参数只用路径/字符串/数字/列表/字典这类可
+          序列化值，这样脚本才能按同样的调用把它写出来。
+        """
+        return [tuple(item) for item in self.render_commands(ctx)]
+
+    def execute(self, ctx: "StepContext"):
+        """执行 ``actions``；返回最后一个非 None 的纯 Python 动作结果。
+
+        需要产物统计的步骤（如 complex_merge）用它拿到合并信息；
+        ``dry_run`` 下不执行，返回 None。
+        """
+        result = None
+        for action in self.actions(ctx):
+            if action[0] == "py":
+                _kind, func, args, kwargs = action
+                if not ctx.dry_run:
+                    value = func(*args, **kwargs)
+                    if value is not None:
+                        result = value
+            else:
+                self.run_command(ctx, action)
+        return result
+
+    def render_commands(self, ctx: "StepContext") -> list:
+        """``build_commands`` 的结果，补上透传的 extra_args 与超时。
+
+        ``exec_commands``（真实运行）与 ``plan``（生成脚本）共用这一份，
+        保证 plan 展示的命令与真正执行的一致（此前 plan 漏掉
+        ``passthrough_extra_args``，如 box 的 ``extra_args: -nb cpu``）。
+        """
+        out = []
         for item in self.build_commands(ctx):
             kind, argv, stdin = item[0], item[1], item[2]
             timeout = item[3] if len(item) > 3 else None
-            if kind == "gmx":
-                if self.passthrough_extra_args:
-                    argv = list(argv) + self._extra_args_argv(ctx)
-                ctx.run_gmx(
-                    argv,
-                    stdin_text=stdin,
-                    timeout=timeout,
-                    tee_path=_mdrun_tee(ctx, argv),
-                )
-            else:
-                ctx.run_cmd(argv, stdin_text=stdin, timeout=timeout)
+            if kind == "gmx" and self.passthrough_extra_args:
+                argv = list(argv) + self._extra_args_argv(ctx)
+            out.append((kind, list(argv), stdin, timeout))
+        return out
 
     def preview(self, ctx: "StepContext") -> None:
         """Dry-run preview; prints the commands the step would run."""
         from mdkit.gmx import CommandRunner
 
         ctx.log.info("[preview] 步骤 %s -> 目录 %s", self.name, ctx.step_dir)
-        commands = self.build_commands(ctx)
+        commands = self.render_commands(ctx)
         if not commands:
             ctx.log.info("  （纯内部处理，无外部命令）")
             return
-        for item in commands:
-            kind, argv, stdin = item[0], item[1], item[2]
-            if kind == "gmx" and self.passthrough_extra_args:
-                argv = list(argv) + self._extra_args_argv(ctx)
+        for kind, argv, stdin, _timeout in commands:
             prefix = "gmx " if kind == "gmx" else ""
             line = prefix + CommandRunner.quote(argv)
             if stdin:
@@ -174,6 +216,7 @@ class Step:
             ctx.log.info("  $ %s", line)
 
     def run(self, ctx: "StepContext") -> None:
+        # 子类必须实现；用 actions() 声明步骤可直接调用 self.execute(ctx)。
         raise NotImplementedError("%s.run() 未实现" % self.name)
 
 
@@ -218,18 +261,34 @@ class StepContext:
         self.chain_prev = chain_prev
         self._outputs: Dict[str, str] = {}
         self._optional: Dict[str, bool] = {}
+        self._in_place: set = set()
         self.commands: List[str] = []
 
     # -- files -----------------------------------------------------------
     def path(self, rel: str) -> str:
         return os.path.join(self.cwd, rel)
 
-    def register_output(self, logical: str, rel: str, optional: bool = False) -> str:
+    def register_output(
+        self,
+        logical: str,
+        rel: str,
+        optional: bool = False,
+        in_place: bool = False,
+    ) -> str:
+        """Declare a step output and return its absolute path.
+
+        ``rel`` is relative to ``cwd``（运行时即 stage 目录）。``in_place``
+        表示该文件直接写在 ``step_dir`` 下（渲染后的 mdp 属于这类），
+        ``Transaction.commit`` 只校验它存在、不做搬移。
+        """
+        base = self.step_dir if in_place else self.cwd
         if os.path.isabs(rel):
-            rel = os.path.relpath(rel, self.cwd)
+            rel = os.path.relpath(rel, base)
         self._outputs[logical] = rel
         self._optional[logical] = bool(optional)
-        return self.path(rel)
+        if in_place:
+            self._in_place.add(logical)
+        return os.path.join(base, rel)
 
     def get_input(self, logical: str) -> str:
         return self.registry.require(logical, for_step=self.step.name)
@@ -297,14 +356,40 @@ class StepContext:
         )
 
     # -- mdp -------------------------------------------------------------
+    def mdp_path(self, rel: str) -> str:
+        """Rendered mdp 的位置（写在 step_dir 下，不随 stage 搬移）。"""
+        return os.path.join(self.step_dir, rel)
+
     def render_mdp(self, mdp_spec: str, overrides: Optional[dict], rel: str):
+        """Render the step's mdp into the step dir and register it as output.
+
+        渲染结果本身就是步骤产物（记录了本次真正使用的参数），因此直接
+        落在步骤目录、登记为 ``in_place`` 输出，grompp 也从这里读取。
+        ``dry_run``（plan）只计算元数据，不写文件。
+        """
         template = mdp_mod.resolve_template(mdp_spec, self.mdp_dir)
-        info = mdp_mod.render_mdp(template, overrides, self.path(rel))
-        return self.path(rel), info
+        out = self.register_output("mdp", rel, in_place=True)
+        if self.dry_run:
+            return out, mdp_mod.mdp_metadata(template, overrides)
+        return out, mdp_mod.render_mdp(template, overrides, out)
+
+    def mdp_action(self, mdp_spec: str, overrides: Optional[dict], rel: str):
+        """渲染 mdp 的动作，供 ``actions`` 声明（脚本里是模块级函数调用）。"""
+        template = mdp_mod.resolve_template(mdp_spec, self.mdp_dir)
+        out = self.register_output("mdp", rel, in_place=True)
+        return ("py", mdp_mod.render_mdp, (template, overrides, out), {})
 
     # -- outputs ---------------------------------------------------------
     def outputs_map(self):
-        return dict(self._outputs), dict(self._optional)
+        return dict(self._outputs), dict(self._optional), set(self._in_place)
+
+    def output_path(self, logical: str) -> str:
+        """已登记输出的绝对路径（未登记则返回空串）。"""
+        rel = self._outputs.get(logical)
+        if rel is None:
+            return ""
+        base = self.step_dir if logical in self._in_place else self.cwd
+        return os.path.join(base, rel)
 
     def step_params(self, step_name: str) -> Optional[dict]:
         """Effective parameters of another workflow step (or None)."""
@@ -324,3 +409,33 @@ def _mdrun_tee(ctx: "StepContext", argv: List[str]) -> Optional[str]:
         deffnm = argv[argv.index("-deffnm") + 1]
         return ctx.path(deffnm + ".mdrun.out")
     return None
+
+
+def action_record(action, cwd: str = "") -> dict:
+    """把 ``Step.actions`` 的一项转成可 JSON 序列化的记录（plan 用）。
+
+    外部步骤的模块名（``mdkit_external_*``）在新进程里无法按名导入，
+    因此改用 ``module_file`` 记录其文件路径。
+    """
+    if action[0] == "py":
+        _kind, func, args, kwargs = action
+        module = getattr(func, "__module__", "") or ""
+        rec = {
+            "kind": "py",
+            "func": func.__name__,
+            "args": list(args),
+            "kwargs": dict(kwargs),
+        }
+        if module.startswith("mdkit_external_"):
+            rec["module_file"] = getattr(sys.modules.get(module), "__file__", "")
+        else:
+            rec["module"] = module
+        return rec
+    kind, argv, stdin, timeout = action
+    return {
+        "kind": kind,
+        "argv": list(argv),
+        "stdin": stdin,
+        "timeout": timeout,
+        "cwd": cwd,
+    }

@@ -45,8 +45,14 @@ class _SimulationStep(Step):
         }
 
     def run(self, ctx) -> None:
-        ctx.render_mdp(ctx.params["mdp"], ctx.params["mdp_overrides"], self._mdp_name())
-        self.exec_commands(ctx)
+        self.execute(ctx)
+
+    def actions(self, ctx):
+        """先渲染 mdp（落在步骤目录、登记为输出），再执行 grompp/mdrun。"""
+        mdp = ctx.mdp_action(
+            ctx.params["mdp"], ctx.params["mdp_overrides"], self._mdp_name()
+        )
+        return [mdp] + list(super().actions(ctx))
 
     def _mdp_name(self) -> str:
         return self.mdp_file
@@ -72,7 +78,7 @@ class _SimulationStep(Step):
             "-maxwarn",
             str(ctx.params["maxwarn"]),
             "-f",
-            ctx.path(mdp_name),
+            ctx.mdp_path(mdp_name),
             "-p",
             ctx.get_input("ions_top"),
             "-o",

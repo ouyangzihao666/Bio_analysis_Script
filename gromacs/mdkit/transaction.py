@@ -26,18 +26,23 @@ class Transaction:
         self,
         outputs: Dict[str, str],
         optional: Dict[str, bool],
+        in_place=None,
     ) -> Dict[str, str]:
         """Move declared outputs from stage to the step dir.
 
         ``outputs`` maps logical name -> relative filename (within stage).
         ``optional`` maps logical name -> whether absence is tolerated.
+        ``in_place`` names the logical outputs already written into the step
+        dir itself (e.g. the rendered mdp): they are verified, not moved.
         Returns dict logical -> final absolute path.
         """
+        in_place = in_place or set()
         os.makedirs(self.step_dir, exist_ok=True)
         final = {}
         missing = []
         for logical, rel in outputs.items():
-            src = os.path.join(self.stage_dir, rel)
+            base = self.step_dir if logical in in_place else self.stage_dir
+            src = os.path.join(base, rel)
             if not os.path.exists(src):
                 if optional.get(logical):
                     continue
@@ -48,9 +53,10 @@ class Transaction:
             raise StepError(
                 "步骤输出缺失: %s" % ", ".join(missing)
             )
-        # All required outputs verified in stage before touching step dir.
+        # 必需输出全部通过校验后才开始搬移（in_place 输出已在步骤目录里，
+        # 无需也不应再搬一次）。
         for logical, rel in outputs.items():
-            if logical not in final:
+            if logical not in final or logical in in_place:
                 continue
             src = os.path.join(self.stage_dir, rel)
             dst = os.path.join(self.step_dir, rel)

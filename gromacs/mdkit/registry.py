@@ -134,6 +134,8 @@ class FileRegistry:
         """Posre-rewritten top preferred, then complex, then protein top."""
         for logical in ("posre_top", "complex_top", "topol_top"):
             path = self.get(logical)
+            if self.preview_mode and path is not None:
+                return path
             if path and os.path.isfile(path):
                 return path
         ctx = "步骤 %s " % for_step if for_step else ""
