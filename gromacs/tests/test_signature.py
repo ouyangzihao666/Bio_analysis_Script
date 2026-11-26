@@ -28,6 +28,34 @@ class StepSignatureTests(unittest.TestCase):
         changed = dict(base, maxwarn=1)
         self.assertNotEqual(self._sig(base), self._sig(changed))
 
+    def test_execution_resources_excluded_from_signature(self):
+        """换 GPU、线程和绑核槽位不改变科学步骤签名。"""
+        base = {
+            "mdp": "md",
+            "extra_args": "-ntmpi 1 -ntomp 8 -gpu_id 0 -pinoffset 0 -nb gpu",
+        }
+        moved = {
+            "mdp": "md",
+            "extra_args": "-ntmpi 1 -ntomp 32 -gpu_id 1 -pinoffset 64 -nb gpu",
+        }
+        self.assertEqual(self._sig(base), self._sig(moved))
+        inline = {
+            "mdp": "md",
+            "extra_args": "--ntmpi=1 --ntomp=32 --gpu_id=1 --pinoffset=64 -nb gpu",
+        }
+        self.assertEqual(self._sig(base), self._sig(inline))
+
+    def test_structured_execution_resources_excluded_from_signature(self):
+        base = {"mdp": "md", "nt": 8, "gpu_id": "0", "rdd": "1.0", "timeout": 60}
+        moved = {"mdp": "md", "nt": 32, "gpu_id": "1", "rdd": "0.8", "timeout": 120}
+        self.assertEqual(self._sig(base), self._sig(moved))
+
+    def test_scientific_extra_args_still_change_signature(self):
+        """GPU/CPU 算法选择会影响数值，仍必须参与签名。"""
+        gpu = {"mdp": "md", "extra_args": "-gpu_id 0 -nb gpu -pme gpu"}
+        cpu = {"mdp": "md", "extra_args": "-gpu_id 1 -nb cpu -pme cpu"}
+        self.assertNotEqual(self._sig(gpu), self._sig(cpu))
+
     def test_inputs_still_change_signature(self):
         self.assertNotEqual(
             step_signature("em", "1.2", {"mdp": "minim"}, {"ions_gro": "a"}),

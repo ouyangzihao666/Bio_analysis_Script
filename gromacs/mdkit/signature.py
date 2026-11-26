@@ -5,7 +5,10 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import shlex
 from typing import Dict, Optional
+
+from mdkit.cliargs import parse_options
 
 
 def sha256_file(path: str) -> str:
@@ -51,16 +54,72 @@ def _stable_json(value) -> str:
 
 
 def params_signature(params: dict) -> str:
-    return hashlib.sha256(_stable_json(params).encode("utf-8")).hexdigest()
+    return hashlib.sha256(
+        _stable_json(_canonical_params(params)).encode("utf-8")
+    ).hexdigest()
 
 
 def inputs_signature(input_hashes: Dict[str, str]) -> str:
     return hashlib.sha256(_stable_json(input_hashes).encode("utf-8")).hexdigest()
 
 
-# 失败处置策略，不影响任何计算结果，因此不参与签名：把它算进去会
-# 让「改一下出错后怎么办」把已完成的长跑 MD 判为 stale 重算。
-SIGNATURE_EXCLUDED_PARAMS = ("on_failure",)
+# 失败处置策略、执行资源和运行时限不影响计算结果，因此不参与签名。
+# 否则队列换槽位、调整线程数或超时也会让已完成的长跑 MD 被误判为 stale。
+SIGNATURE_EXCLUDED_PARAMS = ("on_failure", "nt", "gpu_id", "rdd", "timeout")
+
+# 这些 mdrun 选项只决定任务如何分配到 CPU/GPU，不决定模拟协议。
+# extra_args 在 batch 模式下混有槽位参数，必须在签名前按选项拆分后再过滤。
+SIGNATURE_EXCLUDED_MDRUN_OPTIONS = frozenset({
+    "-nt",
+    "-ntmpi",
+    "-ntomp",
+    "-ntomp_pme",
+    "-ntomp-pme",
+    "-pin",
+    "-pinoff",
+    "-pinoffset",
+    "-gpu_id",
+    "-gputasks",
+    "-gpu_tasks",
+    "-dd",
+    "-ddorder",
+    "-npme",
+    "-rdd",
+})
+
+
+def _without_execution_args(extra_args) -> str:
+    """Remove execution-resource options while preserving scientific args."""
+    if not isinstance(extra_args, str) or not extra_args:
+        return ""
+    try:
+        argv = shlex.split(extra_args)
+        signed = [
+            (name, value)
+            for name, value in parse_options(argv)
+            if (
+                "-" + name.lstrip("-").split("=", 1)[0]
+                not in SIGNATURE_EXCLUDED_MDRUN_OPTIONS
+            )
+        ]
+        return shlex.join(
+            token
+            for name, value in signed
+            for token in ((name,) if value is None else (name, value))
+        )
+    except ValueError:
+        # Let the step's normal argument validation report malformed quoting.
+        return extra_args
+
+
+def _canonical_params(params: dict) -> dict:
+    signed = {
+        k: v for k, v in (params or {}).items()
+        if k not in SIGNATURE_EXCLUDED_PARAMS
+    }
+    if "extra_args" in signed:
+        signed["extra_args"] = _without_execution_args(signed["extra_args"])
+    return signed
 
 
 def step_signature(
@@ -70,10 +129,7 @@ def step_signature(
     input_hashes: Dict[str, str],
     mdp_info: Optional[dict] = None,
 ) -> str:
-    signed_params = {
-        k: v for k, v in (params or {}).items()
-        if k not in SIGNATURE_EXCLUDED_PARAMS
-    }
+    signed_params = _canonical_params(params)
     payload = {
         "step": step_name,
         "version": step_version,

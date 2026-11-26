@@ -119,6 +119,78 @@ steps:
         self.assertEqual(os.path.getmtime(md_gro), before)
         self.assertEqual(data2["systems"]["protA"]["status"], "done")
 
+    def test_execution_resource_change_does_not_recompute(self):
+        """放行前后换槽位，已完成步骤应继续命中签名缓存。"""
+        with open(self.workflow_path, encoding="utf-8") as fh:
+            workflow_text = fh.read()
+        self.ws.write(
+            "workflow.yaml",
+            workflow_text.replace(
+                "  - step: md",
+                "  - step: manual_check\n    virtual: true\n    gate_id: 5\n"
+                "  - step: md",
+            ),
+        )
+        resource_args = (
+            "    overrides:\n"
+            "      em:\n"
+            "        extra_args: -ntmpi 1 -ntomp 8 -gpu_id 0 -pinoffset 0\n"
+            "      nvt:\n"
+            "        extra_args: -ntmpi 1 -ntomp 8 -gpu_id 0 -pinoffset 0\n"
+            "      npt:\n"
+            "        extra_args: -ntmpi 1 -ntomp 8 -gpu_id 0 -pinoffset 0\n"
+            "      md:\n"
+            "        extra_args: -ntmpi 1 -ntomp 8 -gpu_id 0 -pinoffset 0\n"
+        )
+        systems_path = self._systems(
+            "  - name: protA\n"
+            "    protein:\n"
+            "      file: inputs/protein_A.pdb\n"
+            "    ligands: []\n"
+            + resource_args
+        )
+        code, data = self._run(systems_path)
+        self.assertEqual(code, 0)
+        self.assertEqual(data["systems"]["protA"]["status"], "paused")
+        self.assertEqual(
+            data["systems"]["protA"]["gates"]["manual_check#5"], "pending"
+        )
+        run_dir = os.path.join(self.ws.root, "result")
+        em_gro = data["systems"]["protA"]["steps"]["06_em"]["outputs"]["em_gro"]["path"]
+        nvt_gro = data["systems"]["protA"]["steps"]["07_nvt"]["outputs"]["nvt_gro"]["path"]
+        npt_gro = data["systems"]["protA"]["steps"]["08_npt"]["outputs"]["npt_gro"]["path"]
+        before = (
+            os.path.getmtime(em_gro),
+            os.path.getmtime(nvt_gro),
+            os.path.getmtime(npt_gro),
+        )
+        cmd_skip(run_dir, "protA", "manual_check#5", reason="确认无误")
+
+        self.ws.write(
+            "systems.yaml",
+            "work_dir: ./result\n"
+            "systems:\n"
+            "  - name: protA\n"
+            "    protein:\n"
+            "      file: inputs/protein_A.pdb\n"
+            "    ligands: []\n"
+            + resource_args.replace("gpu_id 0", "gpu_id 1").replace(
+                "pinoffset 0", "pinoffset 64"
+            ),
+        )
+        code2, data2 = self._run(systems_path)
+        self.assertEqual(code2, 0)
+        self.assertEqual(data2["systems"]["protA"]["status"], "done")
+        self.assertEqual(
+            (
+                os.path.getmtime(em_gro),
+                os.path.getmtime(nvt_gro),
+                os.path.getmtime(npt_gro),
+            ),
+            before,
+        )
+        self.assertEqual(data2["systems"]["protA"]["steps"]["09_md"]["status"], "done")
+
     def test_rendered_mdp_lands_in_step_dir(self):
         """渲染后的 mdp 落在步骤目录并登记为输出，grompp 直接读它。"""
         systems_path = self._one_system()
