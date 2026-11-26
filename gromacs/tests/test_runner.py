@@ -87,6 +87,22 @@ steps:
             "    ligands: []\n"
         )
 
+    def _chain_workflow(self):
+        """在工作流里插入第二次 em，构成 steep→cg 链式输入。"""
+        with open(self.workflow_path, encoding="utf-8") as fh:
+            text = fh.read()
+        self.ws.write(
+            "workflow.yaml",
+            text.replace("  - step: nvt", "  - step: em\n  - step: nvt"),
+        )
+
+    @staticmethod
+    def _grompp_arg(commands, flag):
+        """从记录的 gmx 命令串里取 grompp 的某个参数值。"""
+        line = [c for c in commands if "grompp" in c][0]
+        parts = line.split()
+        return parts[parts.index(flag) + 1]
+
     def test_full_run_and_skip_on_second_run(self):
         systems_path = self._one_system()
         code, data = self._run(systems_path)
@@ -190,6 +206,86 @@ steps:
             before,
         )
         self.assertEqual(data2["systems"]["protA"]["steps"]["09_md"]["status"], "done")
+
+    def test_chained_step_second_run_does_not_recompute(self):
+        """同名步骤链式输入：重跑必须解析到上一个出现，不得误判失效重算。"""
+        self._chain_workflow()
+        systems_path = self._one_system()
+        run_dir = os.path.join(self.ws.root, "result")
+        code, data = self._run(systems_path)
+        self.assertEqual(code, 0)
+        steps = data["systems"]["protA"]["steps"]
+        self.assertEqual(steps["07_em"]["status"], "done")
+        # 第二次 em 的起点必须是第一次 em 的产物，而不是它自己。
+        self.assertEqual(
+            self._grompp_arg(steps["07_em"]["commands"], "-c"),
+            os.path.join(run_dir, "protA", "06_em", "protA_em.gro"),
+        )
+        chain_gro = os.path.join(run_dir, "protA", "07_em", "protA_em.gro")
+        nvt_gro = os.path.join(run_dir, "protA", "08_nvt", "protA_nvt.gro")
+        before = (os.path.getmtime(chain_gro), os.path.getmtime(nvt_gro))
+        code2, data2 = self._run(systems_path)
+        self.assertEqual(code2, 0)
+        steps2 = data2["systems"]["protA"]["steps"]
+        for key in ("06_em", "07_em", "08_nvt", "09_npt", "10_md"):
+            self.assertEqual(steps2[key]["status"], "done", key)
+        self.assertEqual(
+            (os.path.getmtime(chain_gro), os.path.getmtime(nvt_gro)), before
+        )
+
+    def test_skip_real_step_sticks(self):
+        """skip 过的真实步骤视为已满足：不再执行，且产物记录不被清空。"""
+        systems_path = self._one_system()
+        run_dir = os.path.join(self.ws.root, "result")
+        code, data = self._run(systems_path)
+        self.assertEqual(code, 0)
+        em_gro = data["systems"]["protA"]["steps"]["06_em"]["outputs"]["em_gro"]["path"]
+        before = os.path.getmtime(em_gro)
+        cmd_skip(run_dir, "protA", "06_em", reason="手工确认")
+        st = RunState(run_dir).load()["systems"]["protA"]["steps"]["06_em"]
+        self.assertEqual(st["status"], "skipped")
+        # 不带 --output 时不得清空原有产物记录，否则下游解析不到输入。
+        self.assertIn("em_gro", st["outputs"])
+        self.assertTrue(st["released"])
+        code2, data2 = self._run(systems_path)
+        self.assertEqual(code2, 0)
+        steps2 = data2["systems"]["protA"]["steps"]
+        self.assertEqual(steps2["06_em"]["status"], "skipped")
+        self.assertEqual(os.path.getmtime(em_gro), before)
+        self.assertEqual(steps2["07_nvt"]["status"], "done")
+        self.assertEqual(steps2["11_traj_correct"]["status"], "done")
+
+    def test_from_step_resolves_previous_occurrence(self):
+        """--from 续跑时链式输入仍解析到上一个同名步骤的产物。"""
+        self._chain_workflow()
+        systems_path = self._one_system()
+        run_dir = os.path.join(self.ws.root, "result")
+        code, data = self._run(systems_path)
+        self.assertEqual(code, 0)
+        cmd_retry(run_dir, "protA", "07_em")
+        code2, data2 = self._run(systems_path, from_step="07_em")
+        self.assertEqual(code2, 0)
+        self.assertEqual(
+            self._grompp_arg(
+                data2["systems"]["protA"]["steps"]["07_em"]["commands"], "-c"
+            ),
+            os.path.join(run_dir, "protA", "06_em", "protA_em.gro"),
+        )
+
+    def test_upstream_failure_skipped_steps_still_rerun(self):
+        """失败级联产生的 skipped 不是人工放行，重跑时必须重新执行。"""
+        systems_path = self._one_system()
+        with patch.dict(os.environ, {**self.env, "FAKE_GMX_FAIL": "mdrun"}):
+            code, data = self._run(systems_path)
+        self.assertEqual(code, 2)
+        steps = data["systems"]["protA"]["steps"]
+        self.assertEqual(steps["10_index"]["status"], "skipped")
+        self.assertFalse(steps["10_index"].get("released"))
+        code2, data2 = self._run(systems_path)
+        self.assertEqual(code2, 0)
+        steps2 = data2["systems"]["protA"]["steps"]
+        for key in ("09_md", "10_index", "11_traj_correct"):
+            self.assertEqual(steps2[key]["status"], "done", key)
 
     def test_rendered_mdp_lands_in_step_dir(self):
         """渲染后的 mdp 落在步骤目录并登记为输出，grompp 直接读它。"""

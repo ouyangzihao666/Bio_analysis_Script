@@ -173,7 +173,7 @@ class LigandPrepStep(Step):
         heavy = ctx.path("%s_heavy.ndx" % ligand.name)
         actions = [
             (
-                "cmd",
+                "gmx",
                 ["select", "-s", gr, "-on", heavy, "-select", 'not name "H*"'],
                 None,
                 None,
@@ -188,7 +188,7 @@ class LigandPrepStep(Step):
             )
             actions.append(
                 (
-                    "cmd",
+                    "gmx",
                     [
                         "genrestr",
                         "-f",
@@ -212,8 +212,16 @@ class LigandPrepStep(Step):
         return actions
 
     def build_commands(self, ctx):
-        """外部命令取自 ``actions``，preview 与真实执行共用同一份定义。"""
-        return [a[1] for a in self.actions(ctx) if a[0] == "cmd"]
+        """外部命令取自 ``actions``，preview 与真实执行共用同一份定义。
+
+        ``gmx select`` / ``gmx genrestr`` 与 obabel/acpype 一样是外部命令，
+        只是 kind 为 "gmx"（由 runner 解析成 ``gmx <子命令>``），两者都要返回。
+        """
+        return [
+            (a[0], a[1], a[2], a[3])
+            for a in self.actions(ctx)
+            if a[0] in ("cmd", "gmx")
+        ]
 
     def _validated_posre_levels(self, ctx) -> dict:
         """校验 workflow 传入的 posre_levels 并返回有序的 {宏名: 力常数}。"""

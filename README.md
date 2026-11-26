@@ -85,7 +85,7 @@ systems:
 
 | 命令 | 作用 |
 | --- | --- |
-| `skip RUN SYS STEP --reason ... [--output logical=path]` | 人工/agent 放行（manual_check、失败暂停），可补录输出 |
+| `skip RUN SYS STEP --reason ... [--output logical=path]` | 人工/agent 放行（manual_check、失败暂停），可补录输出。放行即“视为已满足”，该步骤不再执行；`--output` 按逻辑名合并进产物记录，不带 `--output` 时保留原有记录 |
 | `retry` / `rollback` | 重置步骤及下游为待执行（rollback 不删文件） |
 | `retry ... --select KEY` / `ctl retry ... --select KEY` | 同名配体歧义时选择候选（候选见 `ctl status`） |
 | `clean RUN SYS --from STEP --yes` | 删除失效输出（需确认） |
@@ -191,6 +191,7 @@ mdkit ctl exec stop -q ./batch/queue.json
 - 输出溯源记录：每个输出记 `path` / `size` / `mtime`；文件不超过 `OUTPUT_HASH_MAX_BYTES`（默认 64 MiB）时另记 `sha256`，更大的文件（如生产轨迹）只记 size/mtime，避免每次提交都对上百 GB 文件做一次无用哈希
 - mdp 落盘：每步渲染后的 mdp（`minim.mdp`/`nvt.mdp`/`ions.mdp` …）直接写在步骤目录并登记为步骤输出（键名 `mdp`），`grompp -f` 指向它；因此每步真正用了哪些参数可直接查 `run_status.json` 或步骤目录，不再只存在于临时工作区
 - 同名步骤链式：声明 `chain_inputs`（如 `{"em_gro": "ions_gro"}`）后，同名步骤后续出现自动接续上一次的输出（em/nvt/npt/md 已内置），保证 steep→cg→… 阶梯真正串起来
+- 逻辑名解析只看“已经走过的步骤”：运行时按工作流顺序逐步回填 registry（含被跳过的步骤），因此链式输入（`em_gro` 等）永远解析到**上一个同名出现**，而不是最后一个同名步骤；`--from` 续跑会先把起点之前的步骤按出现顺序回填，`skip` 放行的步骤也会回填其已记录产物
 
 ## 提示词模板（交给 AI/agent）
 

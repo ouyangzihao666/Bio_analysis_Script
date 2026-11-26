@@ -68,6 +68,10 @@ elif sub == "solvate":
             fh.write("SOL 1\n")
 elif sub == "grompp":
     touch(val("-o"))
+elif sub == "select":
+    touch(val("-on"))
+elif sub == "genrestr":
+    touch(val("-o"))
 elif sub == "genion":
     open(val("-o"), "w").write(SYSTEM_GRO)
     top = val("-p")
@@ -84,8 +88,19 @@ elif sub == "mdrun":
         sys.stderr.write("fake gmx failure for mdrun\n")
         sys.exit(7)
     if name:
+        # 产物内容带上本步骤目录名：真实运行里每个步骤的产物由各自输入
+        # 决定，互不相同。若所有产物内容一致，签名（按内容哈希）就区分
+        # 不出不同步骤、乃至同名步骤不同出现的产物，链式输入解析错位
+        # 这类回归会被掩盖。
+        tag = os.path.basename(os.path.dirname(os.getcwd()))
         for ext in ("gro", "edr", "log", "cpt", "xtc"):
-            open(name + "." + ext, "w").write(SYSTEM_GRO if ext == "gro" else "x")
+            if ext == "gro":
+                body = SYSTEM_GRO.split("\n", 1)[1]
+                open(name + "." + ext, "w").write(
+                    "fake gmx %s %s\n%s" % (name, tag, body)
+                )
+            else:
+                open(name + "." + ext, "w").write("%s.%s %s" % (name, ext, tag))
     if os.environ.get("FAKE_GMX_SLOW_MD") and name and name.endswith("_md"):
         import time
 

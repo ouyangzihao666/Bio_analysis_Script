@@ -133,6 +133,20 @@ class Runner:
                     registry.set(logical, rec["path"], producer=spec.name)
         return registry
 
+    def _register_recorded_outputs(self, registry, sys_entry, spec) -> None:
+        """把某步骤已记录、且仍存在于磁盘的产物回填进 registry。
+
+        registry 必须只反映“工作流上已经走过的步骤”。``_registry`` 会把
+        全部步骤的产物预注册一遍（同名逻辑名后者覆盖前者），若走到的步骤
+        不回填，链式输入（如 ``em_gro``）就会解析到最后一个同名步骤
+        （``13_em``）而不是真正的上一个（``10_em``），输入哈希随之变化、
+        下游被误判为需要重算。
+        """
+        st = _step_state(sys_entry, spec)
+        for logical, rec in (st.get("outputs") or {}).items():
+            if os.path.exists(rec.get("path", "")):
+                registry.set(logical, rec["path"], producer=spec.name)
+
     def _hash_cached(self, path: str) -> str:
         """``sha256_file``，按 (路径, 大小, mtime_ns) 在实例内缓存。
 
@@ -252,6 +266,10 @@ class Runner:
                     st["note"] = "上游输入或参数已变化，需要重算"
                     continue
                 if st.get("status") != "done":
+                    # 已放行的步骤不会重跑，其产物要参与下游校验；其余非
+                    # done 步骤（失败/待执行）都会重跑，产物由重跑结果决定。
+                    if st.get("status") == "skipped" and st.get("released"):
+                        self._register_recorded_outputs(registry, sys_entry, spec)
                     continue
                 try:
                     step = self.steps[spec.name]
@@ -285,10 +303,9 @@ class Runner:
                     st["note"] = "参数或输入已变化，需要重算"
                     stale_until = spec.index
                     continue
-                # Rebuild registry from this step's recorded outputs.
-                for logical, rec in (st.get("outputs") or {}).items():
-                    if os.path.exists(rec.get("path", "")):
-                        registry.set(logical, rec["path"], producer=spec.name)
+                # 走到哪一步就把哪一步的产物回填进 registry（与 _run_system
+                # 的跳过路径一致），下游校验才与真实运行的解析结果相同。
+                self._register_recorded_outputs(registry, sys_entry, spec)
 
     # ------------------------------------------------------------------
     def _run_system(self, data, system) -> None:
@@ -301,6 +318,11 @@ class Runner:
         start_index = 0
         if self.from_step:
             start_index = self.workflow.resolve_spec(self.from_step).index
+        # registry 只应反映“已经走过的步骤”：--from 时先把起点之前的步骤
+        # 按出现顺序回填，否则链式输入会落到预注册里最后一个同名步骤上。
+        for spec in self.workflow.steps[:start_index]:
+            if not spec.virtual:
+                self._register_recorded_outputs(registry, sys_entry, spec)
         for spec in self.workflow.steps[start_index:]:
             if self._interrupted:
                 self.log.warning("检测到中断，停止体系 %s", system.name)
@@ -347,6 +369,18 @@ class Runner:
                 )
                 return
 
+            if st.get("status") == "skipped" and st.get("released"):
+                # 人工/agent 已明确放行：视为已满足，不再执行。
+                self.log.info("[%s] 跳过 %s（已放行）", system.name, spec.name)
+                if step.outputs and not (st.get("outputs") or {}):
+                    self.log.warning(
+                        "[%s] 步骤 %s 已放行但未登记任何产物，下游步骤可能缺输入",
+                        system.name,
+                        spec.name,
+                    )
+                self._register_recorded_outputs(registry, sys_entry, spec)
+                continue
+
             try:
                 input_hashes = self._check_inputs(
                     step, system, registry,
@@ -381,6 +415,10 @@ class Runner:
                 self.log.info(
                     "[%s] 跳过 %s（已完成且签名一致）", system.name, spec.name
                 )
+                # 回填产物：否则 registry 里该逻辑名仍是预注册时“最后一个同名
+                # 步骤”的路径，链式输入（em_gro 等）解析错，下游会被误判为
+                # 输入变化而重算。
+                self._register_recorded_outputs(registry, sys_entry, spec)
                 continue
             if st.get("status") == "awaiting_input":
                 self.log.info("[%s] %s 等待放行（skip/retry）", system.name, spec.name)
@@ -634,8 +672,11 @@ def cmd_skip(run_dir: str, system_name: str, step_name: str, reason: str = "", o
             }
         st = steps[target]
         st["status"] = "skipped"
+        st["released"] = True
         st["note"] = reason or "人工/Codex 跳过"
-        out_records = {}
+        # --output 只做合并：不带 --output 时保留原有产物记录，否则下游
+        # 会因为记录被清空而解析不到本步骤的产物（链式输入尤其明显）。
+        out_records = dict(st.get("outputs") or {})
         for item in outputs or []:
             if "=" not in item:
                 raise ConfigError("--output 格式应为 logical=path: %s" % item)
@@ -708,6 +749,8 @@ def cmd_retry(
             ]
         for name in reset_names:
             st = sys_entry["steps"][name]
+            # retry 即撤销放行：清掉 released，被跳过的步骤重新回到待执行。
+            st.pop("released", None)
             if st.get("status") in ("done",):
                 st["status"] = "stale"
                 st["note"] = "retry：需要重算"
@@ -820,7 +863,8 @@ def cmd_clean(
                         removed.append(p + "（待确认）")
             st["outputs"] = {}
             st["signature"] = None
-            if st.get("status") in ("done", "stale"):
+            st.pop("released", None)
+            if st.get("status") in ("done", "stale", "skipped"):
                 st["status"] = "pending"
         if sys_entry.get("status") == "done":
             sys_entry["status"] = "pending"

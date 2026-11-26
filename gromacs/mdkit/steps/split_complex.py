@@ -30,6 +30,16 @@ class SplitComplexStep(Step):
                 "或从工作流中移除该步骤"
             )
 
+    @staticmethod
+    def _chain_selector(ligand) -> str:
+        """配体选择串里的 chain 片段。
+
+        PDB 的 chain 列常为空白（对接输出的配体尤其常见），此时不能拼
+        ``and chain ``（PyMOL 会报 ``Misplaced )``），直接省略该条件。
+        """
+        chain = (ligand.chain or "").strip()
+        return " and chain %s" % chain if chain else ""
+
     def _verify_input(self, ctx) -> None:
         """Re-check the complex file at run time (guards against edits)."""
         path = ctx.get_input("complex_pdb")
@@ -41,10 +51,11 @@ class SplitComplexStep(Step):
                 % (models, path)
             )
         for ligand in ctx.system.ligands:
+            chain = (ligand.chain or "").strip()
             recs = scan.get(ligand.gmx_name, [])
             found = any(
                 r["resid"] == ligand.resid
-                and ((not ligand.chain) or r["chain"] == ligand.chain)
+                and (not chain or (r["chain"] or "").strip() == chain)
                 for r in recs
             )
             if not found:
@@ -57,7 +68,7 @@ class SplitComplexStep(Step):
                     % (
                         ligand.name,
                         ligand.gmx_name,
-                        " chain %s" % ligand.chain if ligand.chain else "",
+                        " chain %s" % chain if chain else "",
                         available,
                         path,
                     )
@@ -73,9 +84,11 @@ class SplitComplexStep(Step):
         ]
         selections = []
         for i, ligand in enumerate(system.ligands):
-            sel = "resn %s and resi %d" % (ligand.gmx_name, ligand.resid)
-            if ligand.chain:
-                sel += " and chain %s" % ligand.chain
+            sel = "resn %s and resi %d%s" % (
+                ligand.gmx_name,
+                ligand.resid,
+                self._chain_selector(ligand),
+            )
             selections.append(sel)
             out = os.path.abspath(ctx.path("%s.pdb" % ligand.name))
             lines.append("cmd.create('lig_%d', 'c and %s')" % (i, sel))

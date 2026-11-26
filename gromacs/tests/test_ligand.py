@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import os
 import unittest
+from types import SimpleNamespace as NS
 from unittest.mock import patch
 
 from mdkit.config import load_systems, load_workflow
 from mdkit.exceptions import ConfigError
 from mdkit.monitor import RunState
 from mdkit.runner import Runner
+from mdkit.steps.split_complex import SplitComplexStep
 
 from tests.helpers import (
     MULTI_MOL2,
@@ -172,6 +174,71 @@ class LigandIntegrationTests(unittest.TestCase):
         steps = data["systems"]["comp"]["steps"]
         self.assertEqual(steps["02_split_complex"]["status"], "done")
         self.assertEqual(steps["05_ligand_prep"]["status"], "done")
+
+    def test_complex_split_blank_chain_ligand(self):
+        """配体残基没有 chain ID 时，PyMOL 选择串不能出现空的 ``and chain``。
+
+        回归：split_complex 曾拼出 ``resn UNK and resi 0 and chain  ``，
+        PyMOL 报 ``Misplaced )``，拆分步骤必定失败（对接输出常见此情形）。
+        """
+        step = SplitComplexStep()
+        self.assertEqual(step._chain_selector(NS(chain=" ")), "")
+        self.assertEqual(step._chain_selector(NS(chain="")), "")
+        self.assertEqual(step._chain_selector(NS(chain="B")), " and chain B")
+
+        merged_pdb = (
+            TINY_PDB.replace("END\n", "")
+            + "HETATM 1933  C   UNK     0       2.661  -7.976   3.560  0.00  0.00           C\n"
+            + "HETATM 1934  O   UNK     0       3.386  -5.586   4.460  0.00  0.00           O\n"
+            + "END\n"
+        )
+        self.ws.write("inputs/blank_chain.pdb", merged_pdb)
+        code, data = self._run(
+            "  - name: comp\n"
+            "    complex:\n"
+            "      file: inputs/blank_chain.pdb\n"
+            "      ligands:\n"
+            "        - {name: UNK, charge: 0}\n"
+        )
+        self.assertEqual(code, 0, data)
+        steps = data["systems"]["comp"]["steps"]
+        self.assertEqual(steps["02_split_complex"]["status"], "done")
+        self.assertEqual(steps["05_ligand_prep"]["status"], "done")
+
+    def test_ligand_posre_levels_use_gmx_subcommands(self):
+        """配体位置限制必须走 ``gmx select`` / ``gmx genrestr``。
+
+        回归：actions() 重构时把这两条命令的 kind 写成 "cmd"，runner 会去
+        找名为 select / genrestr 的可执行文件（不存在）而必然失败。
+        """
+        blocks = MULTI_MOL2.split("@<TRIPOS>MOLECULE")
+        self.ws.write("inputs/FDME.mol2", "@<TRIPOS>MOLECULE" + blocks[1])
+        code, data = self._run(
+            "  - name: comp\n    protein:\n      file: inputs/protein_A.pdb\n"
+            "    ligands:\n"
+            "      - {name: FDME, file: inputs/FDME.mol2, charge: 0}\n"
+            "    overrides:\n"
+            "      ligand_prep:\n"
+            "        posre_levels:\n"
+            "          POSRES_LIG_4184: 4184\n"
+        )
+        self.assertEqual(code, 0, data)
+        st = data["systems"]["comp"]["steps"]["05_ligand_prep"]
+        commands = st.get("commands") or []
+        self.assertTrue(
+            any(c.startswith("gmx select ") for c in commands), commands
+        )
+        self.assertTrue(
+            any(c.startswith("gmx genrestr ") for c in commands), commands
+        )
+        self.assertTrue(
+            os.path.isfile(
+                os.path.join(
+                    self.ws.root, "result", "comp", "05_ligand_prep",
+                    "posre_FDME_4184.itp",
+                )
+            )
+        )
 
     def test_multi_molecule_without_names_left_unexpanded(self):
         self.ws.write("inputs/two.mol2", MULTI_MOL2)
