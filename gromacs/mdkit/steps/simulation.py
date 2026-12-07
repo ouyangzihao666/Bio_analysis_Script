@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import glob
 import os
 import shlex
 
 from mdkit.cliargs import merge_cli_options
+from mdkit.exceptions import StepError
 from mdkit.steps.base import Step
 
 
@@ -21,6 +23,7 @@ class _SimulationStep(Step):
         "gpu_id": {"type": str, "default": ""},
         "rdd": {"type": str, "default": ""},
         "extra_args": {"type": str, "default": ""},
+        "grompp_args": {"type": str, "default": ""},
         "continue_cpt": {"type": str, "default": ""},
         "timeout": {"type": float, "default": None},
     }
@@ -72,6 +75,60 @@ class _SimulationStep(Step):
             base += ["-cpi", ctx.params["continue_cpt"]]
         return merge_cli_options(base, shlex.split(extra))
 
+    def _grompp_extra_args(self, ctx) -> list:
+        """Parse grompp-only args, resolving templates and path globs.
+
+        ``{system}`` and directory placeholders keep workflows portable across
+        batch systems.  Relative paths are interpreted from the stage cwd,
+        matching the eventual grompp process.
+        """
+        raw = ctx.params.get("grompp_args") or ""
+        if not raw:
+            return []
+        try:
+            tokens = shlex.split(raw)
+        except ValueError as exc:
+            raise StepError("步骤 %s 的 grompp_args 无法解析: %s" % (self.name, exc))
+
+        replacements = {
+            "{system}": ctx.system.name,
+            "{run_dir}": ctx.run_dir,
+            "{step_dir}": ctx.step_dir,
+            "{cwd}": ctx.cwd,
+        }
+        resolved = []
+        for token in tokens:
+            for placeholder, value in replacements.items():
+                token = token.replace(placeholder, value)
+            token = os.path.expanduser(token)
+            is_path = (
+                glob.has_magic(token)
+                or os.sep in token
+                or token.startswith(".")
+            )
+            if not is_path:
+                resolved.append(token)
+                continue
+            if not os.path.isabs(token):
+                token = os.path.join(ctx.cwd, token)
+            token = os.path.normpath(token)
+            if glob.has_magic(token):
+                matches = sorted(glob.glob(token))
+                if len(matches) > 1:
+                    raise StepError(
+                        "步骤 %s 的 grompp_args 路径模式匹配到多个文件: %s -> %s"
+                        % (self.name, token, ", ".join(matches))
+                    )
+                if matches:
+                    token = matches[0]
+                elif not ctx.dry_run:
+                    raise StepError(
+                        "步骤 %s 的 grompp_args 路径模式未匹配到文件: %s"
+                        % (self.name, token)
+                    )
+            resolved.append(token)
+        return resolved
+
     def _grompp(self, ctx, tpr, mdp_name, *extra_pairs):
         argv = [
             "grompp",
@@ -86,7 +143,8 @@ class _SimulationStep(Step):
         ]
         for i in range(0, len(extra_pairs), 2):
             argv += [extra_pairs[i], extra_pairs[i + 1]]
-        return argv
+        # Same-option values supplied here replace the generated defaults.
+        return merge_cli_options(argv, self._grompp_extra_args(ctx))
 
 
 class EmStep(_SimulationStep):

@@ -117,6 +117,8 @@ def _canonical_params(params: dict) -> dict:
         k: v for k, v in (params or {}).items()
         if k not in SIGNATURE_EXCLUDED_PARAMS
     }
+    if not signed.get("grompp_args"):
+        signed.pop("grompp_args", None)
     if "extra_args" in signed:
         signed["extra_args"] = _without_execution_args(signed["extra_args"])
     return signed

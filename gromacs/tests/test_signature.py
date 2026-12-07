@@ -56,6 +56,15 @@ class StepSignatureTests(unittest.TestCase):
         cpu = {"mdp": "md", "extra_args": "-gpu_id 1 -nb cpu -pme cpu"}
         self.assertNotEqual(self._sig(gpu), self._sig(cpu))
 
+    def test_empty_grompp_args_does_not_change_signature(self):
+        """新增空参数不能让历史模拟步骤无故失效。"""
+        base = {"mdp": "em", "maxwarn": 5}
+        self.assertEqual(self._sig(base), self._sig(dict(base, grompp_args="")))
+        self.assertNotEqual(
+            self._sig(base),
+            self._sig(dict(base, grompp_args="-r reference.gro")),
+        )
+
     def test_inputs_still_change_signature(self):
         self.assertNotEqual(
             step_signature("em", "1.2", {"mdp": "minim"}, {"ions_gro": "a"}),

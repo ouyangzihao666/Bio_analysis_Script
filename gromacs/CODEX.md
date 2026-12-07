@@ -116,6 +116,21 @@ mdkit ctl exec stop -q ./batch/queue.json
 未指定 extra_args 的模拟步骤仍使用体系槽位参数。EM 步骤始终剥离
 `-update gpu`（该选项只支持 md 积分器）。
 
+模拟步骤还支持 `params.grompp_args`，只修改 `gmx grompp` 的参数，按选项级
+“后者覆盖前者”合并。例如把 EM 的参考结构固定为离子化后的结构：
+
+```yaml
+- step: em
+  params:
+    grompp_args: "-r ../../09_ions/{system}_solv_ions.gro"
+```
+
+这里的 `{system}` 会替换为体系名；`{cwd}`、`{step_dir}`、`{run_dir}` 也可用。
+相对路径从该步的 `.stage` 目录解析；`mdkit run` 会展开通配符，匹配多个文件或
+运行时匹配零个文件都会直接报错。生成 `plan` 脚本时优先使用 `{system}` 和精确
+文件名，避免 shell 引号影响通配。需要把参数传给 `gmx mdrun` 时继续使用
+`extra_args`。
+
 干预语义：对正在运行的体系，`ctl retry` 默认由 watch 发 SIGTERM 优雅中断（mdrun 写
 checkpoint），应用干预后以 `-cpi` **从中断点续跑**；`ctl retry --force`（或 `ctl force`）
 等同 Ctrl+C，中断后该 step **从头重跑**（修复输入/参数后使用）。
