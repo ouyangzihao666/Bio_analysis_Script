@@ -13,6 +13,8 @@ import os
 import shlex
 from typing import List, Optional
 
+from mdkit import __version__
+
 
 def _q(value) -> str:
     return shlex.quote(str(value))
@@ -91,6 +93,7 @@ def render_system_script(system_rec: dict, workflow_name: str, work_dir: str) ->
     lines: List[str] = [
         "#!/usr/bin/env bash",
         "# mdkit plan 生成的执行脚本",
+        "# mdkit version: %s" % __version__,
         "#",
         "# 体系:   %s" % name,
         "# 工作流: %s" % workflow_name,

@@ -203,6 +203,24 @@ class StatusFilterTests(unittest.TestCase):
         self.assertAlmostEqual(prog["percent"], 0.02)
         self.assertEqual(prog["remaining"], "step 1000, remaining wall clock time:     0 s")
 
+    def test_step_progress_reads_nsteps_from_rendered_step_dir(self):
+        wf = load_workflow(
+            self.ws.write(
+                "workflow.yaml",
+                "name: t\nsteps:\n  - step: md\n",
+            )
+        )
+        step_dir = os.path.join(self.run_dir, "caseA", "01_md")
+        stage = os.path.join(step_dir, ".stage")
+        os.makedirs(stage)
+        with open(os.path.join(step_dir, "md.mdp"), "w") as fh:
+            fh.write("nsteps = 1000\n")
+        with open(os.path.join(stage, "caseA_md.log"), "w") as fh:
+            fh.write("Step Time\n  500  1.0\n")
+        prog = _step_progress(wf, self.run_dir, "caseA", "md")
+        self.assertEqual(prog["nsteps"], 1000)
+        self.assertAlmostEqual(prog["percent"], 50.0)
+
     def test_plan_prints_commands(self):
         from mdkit.cli import main
 

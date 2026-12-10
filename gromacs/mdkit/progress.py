@@ -93,26 +93,30 @@ def step_progress(workflow, run_dir: str, system_name: str, step_name: str):
                 "remaining": remaining,
             }
         nsteps = None
-        for name in (
+        names = (
             "%s.mdp" % spec.name,
             "minim.mdp",
             "nvt.mdp",
             "npt.mdp",
             "md.mdp",
             "ions.mdp",
-        ):
-            p = os.path.join(step_dir, ".stage", name)
-            if os.path.isfile(p):
-                try:
-                    with open(p, "r", encoding="utf-8", errors="replace") as fh:
-                        for line in fh:
-                            m = re.match(r"^\s*nsteps\s*=\s*(\d+)", line)
-                            if m:
-                                nsteps = int(m.group(1))
-                except OSError as exc:
-                    _log.debug("读取 mdp 失败（忽略）: %s", exc)
-                if nsteps:
-                    break
+        )
+        for base in (step_dir, os.path.join(step_dir, ".stage")):
+            for name in names:
+                p = os.path.join(base, name)
+                if os.path.isfile(p):
+                    try:
+                        with open(p, "r", encoding="utf-8", errors="replace") as fh:
+                            for line in fh:
+                                m = re.match(r"^\s*nsteps\s*=\s*(\d+)", line)
+                                if m:
+                                    nsteps = int(m.group(1))
+                    except OSError as exc:
+                        _log.debug("读取 mdp 失败（忽略）: %s", exc)
+                    if nsteps:
+                        break
+            if nsteps:
+                break
         percent = (100.0 * last[0] / nsteps) if nsteps else None
         return {
             "step": last[0],

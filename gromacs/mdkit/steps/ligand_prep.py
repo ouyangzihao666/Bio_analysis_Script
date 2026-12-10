@@ -24,7 +24,7 @@ _POSRE_DEFINE_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
 class LigandPrepStep(Step):
     name = "ligand_prep"
-    version = "2.2"
+    version = "26.1126.1"
     description = "配体加氢、电荷计算与 GROMACS 拓扑生成（GAFF2/手动）"
     inputs = []
     outputs = []

@@ -7,9 +7,10 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from types import SimpleNamespace
 
 from mdkit.exceptions import RunError
-from mdkit.monitor import RunLock
+from mdkit.monitor import RunLock, RunState, load_or_init_status
 
 _REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -81,6 +82,88 @@ class RunLockTests(unittest.TestCase):
         again.acquire(timeout=0.0)
         self.addCleanup(again.release)
         self.assertEqual(open(self.lock_path).read().strip(), str(os.getpid()))
+
+
+class StatusMigrationTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.run_dir = self.tmp.name
+
+    def test_workflow_fingerprint_change_backs_up_and_resets(self):
+        systems = [SimpleNamespace(name="A")]
+        old = load_or_init_status(
+            self.run_dir,
+            "wf",
+            "/tmp/workflow.yaml",
+            "/tmp/systems.yaml",
+            systems,
+            [("01_box", "box"), ("02_solvate", "solvate")],
+            "old-fingerprint",
+        )
+        old["systems"]["A"]["steps"]["01_box"]["status"] = "done"
+        RunState(self.run_dir).save(old)
+
+        new = load_or_init_status(
+            self.run_dir,
+            "wf",
+            "/tmp/workflow.yaml",
+            "/tmp/systems.yaml",
+            systems,
+            [
+                ("01_box", "box"),
+                ("02_cosolvent", "cosolvent"),
+                ("03_solvate", "solvate"),
+            ],
+            "new-fingerprint",
+        )
+        self.assertEqual(
+            new["run"]["workflow_fingerprint"], "new-fingerprint"
+        )
+        self.assertTrue(new["run"]["mdkit_version"])
+        self.assertNotIn(
+            "mdkit_version", new["systems"]["A"]["steps"]["01_box"]
+        )
+        self.assertNotIn("version", new["systems"]["A"]["steps"]["01_box"])
+        self.assertEqual(
+            new["systems"]["A"]["steps"]["01_box"]["status"], "pending"
+        )
+        backups = [
+            name for name in os.listdir(self.run_dir)
+            if name.startswith("run_status.") and name.endswith(".bak.json")
+        ]
+        self.assertEqual(len(backups), 1)
+
+    def test_systems_are_pruned_but_same_name_state_is_kept(self):
+        systems = [
+            SimpleNamespace(name="A"),
+            SimpleNamespace(name="B"),
+        ]
+        old = load_or_init_status(
+            self.run_dir,
+            "wf",
+            "/tmp/workflow.yaml",
+            "/tmp/systems.yaml",
+            systems,
+            [("01_box", "box")],
+            "fingerprint",
+        )
+        old["systems"]["A"]["steps"]["01_box"]["status"] = "done"
+        RunState(self.run_dir).save(old)
+        new = load_or_init_status(
+            self.run_dir,
+            "wf",
+            "/tmp/workflow.yaml",
+            "/tmp/systems.yaml",
+            [SimpleNamespace(name="A"), SimpleNamespace(name="C")],
+            [("01_box", "box")],
+            "fingerprint",
+        )
+        self.assertEqual(
+            new["systems"]["A"]["steps"]["01_box"]["status"], "done"
+        )
+        self.assertNotIn("B", new["systems"])
+        self.assertIn("C", new["systems"])
 
 
 if __name__ == "__main__":

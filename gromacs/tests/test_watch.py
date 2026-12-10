@@ -449,6 +449,34 @@ class WatchIntegrationTests(unittest.TestCase):
             self.assertEqual(data["items"][name]["status"], "done")
             self.assertEqual(data["items"][name]["attempts"], 2)
 
+    def test_ctl_resume_prepares_queue_without_auto_start(self):
+        systems = self.ws.write(
+            "systems.yaml",
+            "systems:\n"
+            "  - name: protA\n"
+            "    protein: {file: inputs/protein_A.pdb}\n",
+        )
+        self._init_queue(systems)
+        self.assertTrue(_load_json(self.qp)["queue"]["mdkit_version"])
+        env = self._env()
+        r = _run_cli(env, "ctl", "resume", "-q", self.qp)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        data = _load_json(self.qp)
+        self.assertEqual(data["items"]["protA"]["status"], "ready")
+        self.assertEqual(data["items"]["protA"]["mode"], "resume")
+        r = _run_cli(env, "ctl", "exec", "status", "-q", self.qp, "--json")
+        self.assertEqual(json.loads(r.stdout)["watch_alive"], False)
+        wlog = os.path.join(self.ws.root, "watch.log")
+        proc, fh = _start_watch(
+            env, wlog, "--queue", self.qp, "--interval", "0.01", "--max-wait", "2"
+        )
+        try:
+            rc = proc.wait(timeout=120)
+        finally:
+            fh.close()
+        self.assertEqual(rc, 0)
+        self.assertEqual(_load_json(self.qp)["items"]["protA"]["status"], "done")
+
     def test_repair_timeout_exit2(self):
         systems = self.ws.write(
             "systems.yaml",
@@ -588,7 +616,7 @@ class WatchIntegrationTests(unittest.TestCase):
         resume = glob.glob(
             os.path.join(self.outbase, "protA", "protA", "*_md", ".resume", "*.cpt")
         )
-        self.assertEqual(len(resume), 1)
+        self.assertEqual(resume, [])
         rs = _load_json(os.path.join(self.outbase, "protA", "run_status.json"))
         md_cmds = rs["systems"]["protA"]["steps"]["09_md"].get("commands") or []
         self.assertTrue(

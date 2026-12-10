@@ -2,10 +2,17 @@
 
 from __future__ import annotations
 
+from mdkit import __version__
+
 
 def build_report(data: dict) -> dict:
     systems = data.get("systems", {})
-    out = {"run": data.get("run", {}), "systems": [], "summary": {}}
+    out = {
+        "mdkit_version": __version__,
+        "run": data.get("run", {}),
+        "systems": [],
+        "summary": {},
+    }
     total_steps = 0
     counts = {"done": 0, "failed": 0, "skipped": 0, "pending": 0,
               "running": 0, "stale": 0, "awaiting_input": 0, "interrupted": 0}

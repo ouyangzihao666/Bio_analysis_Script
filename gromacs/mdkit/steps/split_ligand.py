@@ -8,7 +8,7 @@ from mdkit.steps._ligsplit import _LigandSplitStep
 
 class SplitLigandStep(_LigandSplitStep):
     name = "split_ligand"
-    version = "1.0"
+    version = "26.0812.1"
     description = "按名称拆分多分子配体文件（mol2/sdf，确定性解析器）"
     env_requirements = []
 

@@ -30,7 +30,7 @@ class Step:
     """
 
     name: str = ""
-    version: str = "1.0"
+    version: str = ""
     description: str = ""
     inputs: List[str] = []
     optional_inputs: List[str] = []
@@ -42,6 +42,7 @@ class Step:
     # 透传步骤（box/solvate/em/nvt/npt/md/index/traj_correct）声明 True，
     # 其余步骤默认忽略 extra_args（接受但不使用）。
     passthrough_extra_args: bool = False
+    supports_resume: bool = False
 
     def validate_params(self, params: dict) -> dict:
         """Merge defaults, type-check, reject unknown parameters."""
@@ -89,6 +90,26 @@ class Step:
     def mdp_signature(self, params: dict, mdp_dir: str):
         """Return mdp provenance for the step signature, or None."""
         return None
+
+    def find_resume_checkpoint(self, ctx: "StepContext") -> Optional[str]:
+        """Return a checkpoint path usable to continue this step, if any."""
+        return None
+
+    def resolve_inputs_for(
+        self,
+        system,
+        registry=None,
+        *,
+        step_spec=None,
+        workflow=None,
+        chain_prev: bool = False,
+    ) -> list:
+        """Resolve inputs with workflow context when a step needs it."""
+        if self.chain_inputs:
+            return self.resolve_inputs(
+                system, registry, chain_prev=chain_prev
+            )
+        return self.resolve_inputs(system, registry)
 
     def _coerce(self, pname, value, spec):
         if value is None and spec.get("default") is None:
@@ -143,17 +164,29 @@ class Step:
         for item in self.render_commands(ctx):
             self.run_command(ctx, item)
 
-    def run_command(self, ctx: "StepContext", item) -> None:
+    def run_command(self, ctx: "StepContext", item):
         kind, argv, stdin, timeout = item
+        tee_path = _mdrun_tee(ctx, argv) if kind == "gmx" else None
         if kind == "gmx":
-            ctx.run_gmx(
+            result = ctx.run_gmx(
                 argv,
                 stdin_text=stdin,
                 timeout=timeout,
-                tee_path=_mdrun_tee(ctx, argv),
+                tee_path=tee_path,
             )
         else:
-            ctx.run_cmd(argv, stdin_text=stdin, timeout=timeout)
+            result = ctx.run_cmd(argv, stdin_text=stdin, timeout=timeout)
+        record = dict(result or {})
+        record.update(
+            {
+                "kind": kind,
+                "argv": list(argv),
+                "stdin": stdin,
+                "tee_path": tee_path,
+            }
+        )
+        ctx.command_results.append(record)
+        return result
 
     def actions(self, ctx: "StepContext") -> list:
         """本步骤的有序动作，供 ``execute`` 与 ``plan`` 脚本共用。
@@ -228,6 +261,7 @@ class StepContext:
         *,
         system,
         step: Step,
+        spec=None,
         params: dict,
         step_dir: str,
         cwd: str,
@@ -245,6 +279,7 @@ class StepContext:
     ):
         self.system = system
         self.step = step
+        self.spec = spec
         self.params = params
         self.step_dir = os.path.abspath(step_dir)
         self.cwd = os.path.abspath(cwd)
@@ -263,6 +298,7 @@ class StepContext:
         self._optional: Dict[str, bool] = {}
         self._in_place: set = set()
         self.commands: List[str] = []
+        self.command_results: list = []
 
     # -- files -----------------------------------------------------------
     def path(self, rel: str) -> str:

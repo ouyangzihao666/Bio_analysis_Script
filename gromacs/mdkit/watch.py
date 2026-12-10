@@ -246,7 +246,7 @@ class Watch:
             argv = [
                 sys.executable,
                 MDKIT_SCRIPT,
-                "run",
+                "resume" if item.get("mode") == "resume" else "run",
                 "-w",
                 self.workflow.path,
                 "-s",
@@ -257,6 +257,8 @@ class Watch:
                 run_dir,
                 "--json",
             ]
+            if item.get("mode") == "resume" and item.get("resume_from"):
+                argv += ["--from", item["resume_from"]]
             console_path = os.path.join(
                 os.path.dirname(run_dir), "console_%s.log" % item["name"]
             )
@@ -329,6 +331,21 @@ class Watch:
         action = pending.get("action", "retry")
         step = pending.get("step")
         force = bool(pending.get("force"))
+        if action == "resume":
+            item["mode"] = "resume"
+            item["resume_from"] = pending.get("from_step")
+            item["status"] = "ready"
+            item["pending_intervention"] = None
+            item["blocked_since"] = None
+            self._event(
+                {
+                    "type": "intervention_applied",
+                    "system": item["name"],
+                    "action": "resume",
+                    "from": item["resume_from"],
+                }
+            )
+            return
         if action in ("retry", "rollback"):
             if not force:
                 # 先保留 checkpoint（retry 会把 interrupted 重置为 pending）
@@ -349,6 +366,8 @@ class Watch:
                 )
             else:
                 cmd_rollback(item["run_dir"], item["name"], step)
+            item.pop("mode", None)
+            item.pop("resume_from", None)
         elif action == "skip":
             cmd_skip(
                 item["run_dir"],
@@ -442,6 +461,8 @@ class Watch:
             item["blocked_since"] = None
             item["force"] = False
             item.pop("resume", None)
+            item.pop("mode", None)
+            item.pop("resume_from", None)
             self._log("[%s] 体系完成", item["name"])
         elif status in ("failed", "paused", "interrupted"):
             item["status"] = "failed"

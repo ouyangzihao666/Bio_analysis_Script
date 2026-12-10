@@ -47,6 +47,11 @@ def val(key):
             return args[i + 1]
     return None
 
+def read_gro_text(path):
+    lines = open(path).read().splitlines()
+    n = int(lines[1].strip())
+    return lines[2:2+n], lines[2+n]
+
 if sub == "pdb2gmx":
     open(val("-o"), "w").write(PROTEIN_GRO)
     open(val("-p"), "w").write(TOP)
@@ -66,6 +71,20 @@ elif sub == "solvate":
     if top:
         with open(top, "a") as fh:
             fh.write("SOL 1\n")
+elif sub == "insert-molecules":
+    src_atoms, box = read_gro_text(val("-f"))
+    unit_atoms, _unit_box = read_gro_text(val("-ci"))
+    requested = int(val("-nmol"))
+    inserted = requested
+    if os.environ.get("FAKE_GMX_INSERT_PARTIAL"):
+        inserted = max(0, requested - 1)
+    atoms = list(src_atoms)
+    for _ in range(inserted):
+        atoms.extend(unit_atoms)
+    with open(val("-o"), "w") as fh:
+        fh.write("fake insert-molecules\n%d\n" % len(atoms))
+        fh.write("\n".join(atoms) + "\n" + box + "\n")
+    print("Inserted %d molecules" % inserted)
 elif sub == "grompp":
     touch(val("-o"))
 elif sub == "select":

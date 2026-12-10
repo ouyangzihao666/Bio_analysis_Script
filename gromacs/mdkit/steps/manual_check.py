@@ -7,7 +7,7 @@ from mdkit.steps.base import Step
 
 class ManualCheckStep(Step):
     name = "manual_check"
-    version = "1.0"
+    version = "26.0807.1"
     description = "人工/Codex 干预点：暂停等待确认后放行"
     inputs = []
     outputs = []

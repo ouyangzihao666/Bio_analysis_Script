@@ -65,7 +65,14 @@ def inputs_signature(input_hashes: Dict[str, str]) -> str:
 
 # 失败处置策略、执行资源和运行时限不影响计算结果，因此不参与签名。
 # 否则队列换槽位、调整线程数或超时也会让已完成的长跑 MD 被误判为 stale。
-SIGNATURE_EXCLUDED_PARAMS = ("on_failure", "nt", "gpu_id", "rdd", "timeout")
+SIGNATURE_EXCLUDED_PARAMS = (
+    "on_failure",
+    "nt",
+    "gpu_id",
+    "rdd",
+    "timeout",
+    "continue_cpt",
+)
 
 # 这些 mdrun 选项只决定任务如何分配到 CPU/GPU，不决定模拟协议。
 # extra_args 在 batch 模式下混有槽位参数，必须在签名前按选项拆分后再过滤。

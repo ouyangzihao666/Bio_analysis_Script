@@ -31,6 +31,7 @@ from mdkit.runner import (
     step_dir_for,
 )
 from mdkit.steps import load_steps
+from mdkit.versioning import today_version
 from mdkit.gmx import CommandRunner
 from mdkit.io import emit
 from mdkit.progress import step_progress
@@ -112,6 +113,7 @@ def _plan_data(args, log) -> dict:
             produced[logical] = spec.name
     result = {
         "workflow": workflow.name,
+        "mdkit_version": __version__,
         "work_dir": work_dir,
         "layout": workflow.layout,
         "failure_policy": workflow.failure_policy,
@@ -142,12 +144,13 @@ def _plan_data(args, log) -> dict:
             stage_dir = os.path.join(step_dir, workflow.stage_name)
             chain_prev = workflow.chain_prev(spec)
             inputs = {}
-            if step.chain_inputs:
-                resolved = step.resolve_inputs(
-                    system, registry, chain_prev=chain_prev
-                )
-            else:
-                resolved = step.resolve_inputs(system, registry)
+            resolved = step.resolve_inputs_for(
+                system,
+                registry,
+                step_spec=spec,
+                workflow=workflow,
+                chain_prev=chain_prev,
+            )
             for logical in resolved:
                 p = registry.get(logical)
                 if p and os.path.isfile(p):
@@ -183,6 +186,7 @@ def _plan_data(args, log) -> dict:
                 plan_ctx = StepContext(
                     system=system,
                     step=step,
+                    spec=spec,
                     params=params,
                     step_dir=step_dir,
                     # 与 runner 一致：命令在临时工作区里执行，产物再搬回步骤目录
@@ -285,6 +289,37 @@ def cmd_run(args, log) -> int:
         system_filter=args.system or None,
         from_step=args.from_step,
         force=args.force,
+        timeout=args.timeout,
+        log=log,
+    )
+    code = runner.run()
+    if args.json:
+        emit(build_report(RunState(work_dir).load()), True)
+    return code
+
+
+def cmd_resume(args, log) -> int:
+    workflow, systems_cfg, work_dir = _load_pair(args)
+    log_path = os.path.join(work_dir, "mdkit_resume.log")
+    setup_logging(verbose=args.verbose, log_path=log_path)
+    state = RunState(work_dir)
+    if args.from_step and state.exists():
+        for system in _selected(systems_cfg, args.system):
+            try:
+                cmd_retry(work_dir, system.name, args.from_step)
+            except ConfigError as exc:
+                raise ConfigError(
+                    "体系 %s 无法从 %s 续跑: %s"
+                    % (system.name, args.from_step, exc)
+                )
+    runner = Runner(
+        workflow,
+        systems_cfg,
+        work_dir,
+        system_filter=args.system or None,
+        from_step=args.from_step,
+        force=False,
+        resume=True,
         timeout=args.timeout,
         log=log,
     )
@@ -727,7 +762,11 @@ def cmd_new_step(args, log) -> int:
     if os.path.exists(path):
         raise ConfigError("步骤文件已存在: %s" % path)
     class_name = "".join(part.capitalize() for part in name.split("_")) + "Step"
-    template = _STEP_TEMPLATE.replace("__NAME__", name).replace("__CLASS__", class_name)
+    template = (
+        _STEP_TEMPLATE.replace("__NAME__", name)
+        .replace("__CLASS__", class_name)
+        .replace("__VERSION__", today_version(1))
+    )
     with open(path, "w", encoding="utf-8") as fh:
         fh.write(template)
     result = {"created": path, "registered": "自动注册（steps/__init__.py 扫描）"}
@@ -748,8 +787,11 @@ from mdkit.steps.base import Step
 
 class __CLASS__(Step):
     name = "__NAME__"
-    version = "1.0"
+    version = "__VERSION__"
     description = "TODO: 描述此步骤"
+    # 如该步骤可安全从检查点继续，声明 True 并实现
+    # find_resume_checkpoint(ctx)；否则 resume 会从头重跑。
+    supports_resume = False
     inputs = []            # 逻辑输入名，例如 ["processed_gro"]
     outputs = []           # 例如 [("my_out", "{system}_my_out.dat", False)]
     param_schema = {
@@ -823,6 +865,17 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--verbose", action="store_true")
     p.set_defaults(func=cmd_run)
 
+    p = sub.add_parser("resume", help="从上次未完成步骤继续执行")
+    p.add_argument("-w", "--workflow", required=True)
+    p.add_argument("-s", "--systems", required=True)
+    p.add_argument("--system", action="append")
+    p.add_argument("--from", dest="from_step", help="从指定步骤开始")
+    p.add_argument("--work-dir")
+    p.add_argument("--timeout", type=float, default=None, help="单条命令超时秒数")
+    p.add_argument("--json", action="store_true")
+    p.add_argument("--verbose", action="store_true")
+    p.set_defaults(func=cmd_resume)
+
     p = sub.add_parser("status", help="查询运行状态")
     p.add_argument("run_dir")
     p.add_argument("--system", action="append")
@@ -862,6 +915,7 @@ def build_parser() -> argparse.ArgumentParser:
         ctl_init,
         ctl_queue,
         ctl_retry,
+        ctl_resume,
         ctl_rollback,
         ctl_skip,
         ctl_status,
@@ -933,6 +987,13 @@ def build_parser() -> argparse.ArgumentParser:
     pp.add_argument("--select", default=None, help="同名歧义时选择候选 key（如 2）")
     pp.add_argument("--json", action="store_true")
     pp.set_defaults(func=ctl_retry)
+
+    pp = ctl_sub.add_parser("resume", help="从上次未完成步骤继续执行")
+    _add_queue_arg(pp)
+    pp.add_argument("--system", action="append")
+    pp.add_argument("--from", dest="from_step")
+    pp.add_argument("--json", action="store_true")
+    pp.set_defaults(func=ctl_resume)
 
     pp = ctl_sub.add_parser("force", help="等同 retry --force：中断当前 step 后从头重跑")
     _add_queue_arg(pp)

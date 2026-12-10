@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import os
 from typing import Dict, List, Optional
 
@@ -73,6 +74,35 @@ def read_gro(path: str) -> Dict:
         atoms.append(parse_gro_atom(line))
     box = lines[2 + natoms] if len(lines) > 2 + natoms else ""
     return {"title": lines[0], "natoms": natoms, "atoms": atoms, "box": box}
+
+
+def box_volume_nm3(box_line: str) -> float:
+    """Return the volume in nm^3 from a GRO box-vector line."""
+    try:
+        values = [float(value) for value in box_line.split()]
+    except ValueError as exc:
+        raise ConfigError("GRO 盒子向量格式错误: %r（%s）" % (box_line, exc))
+    if len(values) == 3:
+        values += [0.0] * 6
+    if len(values) != 9:
+        raise ConfigError("GRO 盒子向量必须包含 3 或 9 个数值: %r" % box_line)
+    a = (values[0], values[3], values[4])
+    b = (values[5], values[1], values[6])
+    c = (values[7], values[8], values[2])
+    cross = (
+        b[1] * c[2] - b[2] * c[1],
+        b[2] * c[0] - b[0] * c[2],
+        b[0] * c[1] - b[1] * c[0],
+    )
+    volume = abs(sum(a[i] * cross[i] for i in range(3)))
+    if not math.isfinite(volume) or volume <= 0:
+        raise ConfigError("GRO 盒子体积无效: %r" % box_line)
+    return volume
+
+
+def read_box_volume_nm3(path: str) -> float:
+    data = read_gro(path)
+    return box_volume_nm3(data["box"])
 
 
 def parse_gro_atom(line: str) -> Dict:

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import logging
 import shutil
@@ -20,6 +21,7 @@ from mdkit.gmx import CommandRunner
 from mdkit.monitor import RunLock, RunState, load_or_init_status, new_step_state
 from mdkit.registry import FileRegistry, conventions_with_dirs
 from mdkit.signature import output_record, sha256_file, step_signature
+from mdkit.io import atomic_write_json
 from mdkit.steps import load_steps
 from mdkit.steps.base import StepContext
 from mdkit.transaction import Transaction
@@ -34,6 +36,7 @@ class Runner:
         system_filter: Optional[List[str]] = None,
         from_step: Optional[str] = None,
         force: bool = False,
+        resume: bool = False,
         timeout: Optional[float] = None,
         log=None,
     ):
@@ -43,6 +46,7 @@ class Runner:
         self.system_filter = system_filter
         self.from_step = from_step
         self.force = force
+        self.resume = resume
         self.timeout = timeout
         self.log = log if log is not None else logging.getLogger("mdkit")
         self.steps = load_steps(workflow.resolve_steps_dir())
@@ -98,6 +102,7 @@ class Runner:
         return StepContext(
             system=system,
             step=step,
+            spec=spec,
             params=params,
             step_dir=step_dir,
             cwd=cwd,
@@ -117,6 +122,65 @@ class Runner:
     def _chain_prev(self, spec) -> bool:
         """同名步骤多次出现时，后续出现接续上一次输出。"""
         return self.workflow.chain_prev(spec)
+
+    def _resume_start_index(self, sys_entry) -> int:
+        gates = sys_entry.get("gates") or {}
+        for index, spec in enumerate(self.workflow.steps):
+            if spec.virtual:
+                if gates.get(spec.gate_ref, "pending") != "released":
+                    return index
+                continue
+            st = _step_state(sys_entry, spec)
+            if st.get("status") == "done":
+                continue
+            if st.get("status") == "skipped" and st.get("released"):
+                continue
+            return index
+        return len(self.workflow.steps)
+
+    def _prepare_resume_checkpoint(self, step, ctx, signature, st) -> str:
+        source = step.find_resume_checkpoint(ctx)
+        if not source or not os.path.isfile(source):
+            return ""
+        source = os.path.abspath(source)
+        resume_dir = os.path.join(ctx.step_dir, ".resume")
+        os.makedirs(resume_dir, exist_ok=True)
+        stable = os.path.join(resume_dir, os.path.basename(source))
+        meta_path = stable + ".json"
+        stage_dir = os.path.abspath(ctx.cwd)
+        if source == stable:
+            try:
+                with open(meta_path, "r", encoding="utf-8") as fh:
+                    meta = json.load(fh)
+            except (OSError, ValueError):
+                meta = {}
+            if meta.get("signature") != signature:
+                self.log.warning(
+                    "忽略不兼容 checkpoint（步骤签名已变化）: %s", source
+                )
+                return ""
+            return stable
+        if source.startswith(stage_dir + os.sep):
+            running_signature = st.get("running_signature")
+            if running_signature and running_signature != signature:
+                self.log.warning(
+                    "忽略不兼容 checkpoint（运行签名与当前签名不同）: %s",
+                    source,
+                )
+                return ""
+            shutil.copy2(source, stable)
+            atomic_write_json(
+                meta_path,
+                {
+                    "signature": signature,
+                    "workflow_fingerprint": self.workflow.fingerprint,
+                    "source": source,
+                    "sha256": sha256_file(stable),
+                },
+                prefix=".resume_meta_",
+            )
+            return stable
+        return ""
 
     def _registry(self, system, data) -> FileRegistry:
         registry = FileRegistry(
@@ -162,7 +226,7 @@ class Runner:
         return digest
 
     def _check_inputs(self, step, system, registry,
-                      chain_prev: bool = False) -> Dict[str, str]:
+                      chain_prev: bool = False, spec=None) -> Dict[str, str]:
         """Resolve declared inputs; raise InputError listing missing files.
 
         Returns logical name -> sha256 for every input that exists. Optional
@@ -174,10 +238,13 @@ class Runner:
         hashes = {}
         optional = set(step.optional_inputs)
         seen = set()
-        if step.chain_inputs:
-            inputs = step.resolve_inputs(system, registry, chain_prev=chain_prev)
-        else:
-            inputs = step.resolve_inputs(system, registry)
+        inputs = step.resolve_inputs_for(
+            system,
+            registry,
+            step_spec=spec,
+            workflow=self.workflow,
+            chain_prev=chain_prev,
+        )
         for logical in inputs:
             if logical in seen:
                 continue
@@ -213,6 +280,7 @@ class Runner:
                 self.systems_cfg.path,
                 self.systems_cfg.systems,
                 step_ids,
+                self.workflow.fingerprint,
             )
             self._mark_stale(data)
             selected = self._selected_systems()
@@ -275,7 +343,7 @@ class Runner:
                     step = self.steps[spec.name]
                     params = self._effective_params(system, spec)
                     hashes = self._check_inputs(
-                        step, system, registry,
+                        step, system, registry, spec=spec,
                         chain_prev=self._chain_prev(spec),
                     )
                     mdp_info = step.mdp_signature(
@@ -318,6 +386,8 @@ class Runner:
         start_index = 0
         if self.from_step:
             start_index = self.workflow.resolve_spec(self.from_step).index
+        elif self.resume:
+            start_index = self._resume_start_index(sys_entry)
         # registry 只应反映“已经走过的步骤”：--from 时先把起点之前的步骤
         # 按出现顺序回填，否则链式输入会落到预注册里最后一个同名步骤上。
         for spec in self.workflow.steps[:start_index]:
@@ -383,7 +453,7 @@ class Runner:
 
             try:
                 input_hashes = self._check_inputs(
-                    step, system, registry,
+                    step, system, registry, spec=spec,
                     chain_prev=self._chain_prev(spec),
                 )
             except InputError as exc:
@@ -435,6 +505,26 @@ class Runner:
             self.state.save(data)
 
             tx = Transaction(step_dir, stage_name=self.workflow.stage_name)
+            resume_ctx = self._make_ctx(
+                system,
+                spec,
+                step,
+                params,
+                step_dir,
+                tx.stage_dir,
+                registry,
+                self.workflow.resolve_mdp_dir(self._builtin_mdp_dir()),
+                choice_answer=st.get("choice_answer"),
+                chain_prev=self._chain_prev(spec),
+            )
+            if self.resume and step.supports_resume:
+                resume_cpt = self._prepare_resume_checkpoint(
+                    step, resume_ctx, signature, st
+                )
+                if resume_cpt and not params.get("continue_cpt"):
+                    params["continue_cpt"] = resume_cpt
+            st["running_signature"] = signature
+            self.state.save(data)
             stage = tx.begin()
             run_ctx = self._make_ctx(
                 system,
@@ -465,6 +555,11 @@ class Runner:
                 st["finished_at"] = _now()
                 st["duration_s"] = round(time.time() - started, 1)
                 st["commands"] = run_ctx.commands
+                st.pop("running_signature", None)
+                if step.supports_resume:
+                    shutil.rmtree(
+                        os.path.join(step_dir, ".resume"), ignore_errors=True
+                    )
                 self.state.save(data)
                 self.log.info("[%s] 步骤 %s 完成（%.1fs）", system.name, spec.name, st["duration_s"])
             except ChoiceError as exc:

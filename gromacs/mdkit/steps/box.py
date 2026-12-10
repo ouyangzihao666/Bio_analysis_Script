@@ -7,7 +7,7 @@ from mdkit.steps.base import Step
 
 class BoxStep(Step):
     name = "box"
-    version = "1.0"
+    version = "26.0829.1"
     description = "editconf 定义模拟盒子"
     passthrough_extra_args = True
     inputs = []

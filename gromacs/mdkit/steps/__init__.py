@@ -11,19 +11,22 @@ from typing import Dict, Optional
 
 from mdkit.exceptions import ConfigError
 from mdkit.steps.base import Step
+from mdkit.versioning import validate_version
 
 
 _BUILTIN_CACHE: Optional[Dict[str, Step]] = None
 _EXTERNAL_CACHE: Dict[str, Dict[str, Step]] = {}
 
 
-def _iter_step_classes(module):
+def _iter_step_classes(module, strict_version: bool = True):
     for _, obj in inspect.getmembers(module, inspect.isclass):
         if (
             issubclass(obj, Step)
             and obj is not Step
             and getattr(obj, "name", "")
         ):
+            if strict_version:
+                validate_version(obj.version, "步骤 %s 的 version" % obj.name)
             yield obj
 
 
@@ -57,7 +60,7 @@ def load_builtin_steps() -> Dict[str, Step]:
             "mdkit.steps." + mod_info.name,
             os.path.join(pkg_dir, mod_info.name + ".py"),
         )
-        for cls in _iter_step_classes(module):
+        for cls in _iter_step_classes(module, strict_version=True):
             instance = cls()
             steps[instance.name] = instance
     _BUILTIN_CACHE = steps
@@ -80,7 +83,8 @@ def load_external_steps(steps_dir: Optional[str]) -> Dict[str, Step]:
         path = os.path.join(steps_dir, fname)
         module_name = "mdkit_external_" + fname[:-3]
         module = _load_module(module_name, path)
-        for cls in _iter_step_classes(module):
+        # 外部脚本兼容历史版本格式；新外部步骤仍推荐使用 YY.MMDD.N。
+        for cls in _iter_step_classes(module, strict_version=False):
             instance = cls()
             steps[instance.name] = instance
     _EXTERNAL_CACHE[key] = steps

@@ -11,6 +11,7 @@ import sys
 import time
 from typing import List, Optional
 
+from mdkit import __version__
 from mdkit.batch import MDKIT_SCRIPT, validate_slots
 from mdkit.config import load_systems, load_workflow
 from mdkit.exceptions import ConfigError
@@ -77,6 +78,7 @@ def ctl_init(args, log) -> int:
         items[name] = new_item(name, system.slot, os.path.join(work_dir_base, name))
     data = {
         "queue": {
+            "mdkit_version": __version__,
             "workflow": os.path.abspath(workflow.path),
             "systems": os.path.abspath(systems_cfg.path),
             "work_dir_base": work_dir_base,
@@ -212,6 +214,8 @@ def _next_action(rec: dict) -> str:
         return "ctl queue release %s" % rec["name"]
     if status == "done":
         return ""
+    if rec.get("mode") == "resume":
+        return "ctl exec start -q <queue.json>"
     if rec.get("pending_intervention"):
         return "干预已排队，等待 watch 在当前 step 结束后应用"
     return ""
@@ -397,6 +401,13 @@ def ctl_exec(args, log) -> int:
                 "forced": bool(already),
                 "mode": "force" if force else ("interrupt" if already else "graceful"),
                 "signaled": signaled,
+                "resume_command": (
+                    "mdkit ctl resume -q %s%s"
+                    % (
+                        q.path,
+                        "".join(" --system %s" % name for name in signaled),
+                    )
+                ),
             }
 
         result = q.locked(mark_stop, timeout=10.0)
@@ -413,6 +424,7 @@ def ctl_exec(args, log) -> int:
                     "已向运行中 mdrun 注入 SIGINT（等同 Ctrl+C，gmx 保存 checkpoint 后自行退出）: %s",
                     ", ".join(result["signaled"]) or "无运行体系",
                 )
+                log.info("续跑命令: %s", result["resume_command"])
             else:
                 log.info(
                     "stop 已请求（watch 等当前任务结束后退出；再次 stop 注入 SIGINT 优雅中断，--force 直接终止）"
@@ -595,6 +607,8 @@ def _intervene(q: Queue, name: str, action: str, step=None, force=False,
         item["pending_intervention"] = None
         item["blocked_since"] = None
         item["force"] = force
+        item.pop("mode", None)
+        item.pop("resume_from", None)
         item["status"] = "ready"
         item["note"] = "干预 %s 已应用" % action
         return {"system": name, "action": action, "queued": False, "status": "ready"}
@@ -612,6 +626,52 @@ def ctl_retry(args, log) -> int:
         force=args.force,
         select=getattr(args, "select", None),
     )
+    emit(result, args.json)
+    return 0
+
+
+def ctl_resume(args, log) -> int:
+    q = _load_queue(args)
+    data = q.load()
+    selected = args.system or list(data["items"])
+    missing = [name for name in selected if name not in data["items"]]
+    if missing:
+        raise ConfigError("队列中不存在体系: %s" % ", ".join(missing))
+
+    def mutate(queue_data: dict) -> dict:
+        prepared = []
+        queued = []
+        for name in selected:
+            item = queue_data["items"][name]
+            spec = {
+                "action": "resume",
+                "step": None,
+                "from_step": args.from_step,
+                "force": False,
+                "reason": "",
+                "outputs": [],
+                "select": None,
+                "requested_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+            }
+            if run_locked(item["run_dir"]):
+                item["pending_intervention"] = spec
+                queued.append(name)
+            else:
+                item["mode"] = "resume"
+                item["resume_from"] = args.from_step
+                item["status"] = "ready"
+                item["blocked_since"] = None
+                item["pending_intervention"] = None
+                prepared.append(name)
+        return {
+            "systems": selected,
+            "prepared": prepared,
+            "queued": queued,
+            "from": args.from_step,
+            "next": "mdkit ctl exec start -q %s" % q.path,
+        }
+
+    result = q.locked(mutate, timeout=10.0)
     emit(result, args.json)
     return 0
 

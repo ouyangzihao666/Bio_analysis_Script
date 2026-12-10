@@ -11,7 +11,7 @@ from mdkit.steps.base import Step
 
 class ProteinPrepStep(Step):
     name = "protein_prep"
-    version = "1.2"
+    version = "26.0919.1"
     description = "pdb2gmx 生成蛋白结构与拓扑（支持多链多聚体合并）"
     inputs = []
     outputs = [

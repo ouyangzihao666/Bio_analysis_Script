@@ -10,7 +10,7 @@ from mdkit.steps.base import Step
 
 class TrajCorrectStep(Step):
     name = "traj_correct"
-    version = "1.0"
+    version = "26.0919.1"
     description = "轨迹周期性校正：whole → nojump → center + pbc + compact"
     passthrough_extra_args = True
     inputs = ["md_tpr", "md_gro", "index_ndx"]

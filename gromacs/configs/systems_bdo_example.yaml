@@ -1,0 +1,41 @@
+# Minimal mixed-solvent example. Per-system overrides select concentration
+# and seed, so one workflow can cover a concentration series.
+work_dir: ./cosolvent-result
+
+slots:
+  0: "-ntmpi 1 -ntomp 16 -gpu_id 0"
+
+concurrency: 1
+
+systems:
+  - name: protein-BDO-10pct-seed1
+    protein:
+      file: inputs/protein.pdb
+    overrides:
+      cosolvent:
+        volume_fraction: 0.10
+        seed: 1
+
+  - name: protein-BDO-10pct-seed2
+    protein:
+      file: inputs/protein.pdb
+    overrides:
+      cosolvent:
+        volume_fraction: 0.10
+        seed: 2
+
+  - name: protein-BDO-20pct-seed1
+    protein:
+      file: inputs/protein.pdb
+    overrides:
+      cosolvent:
+        volume_fraction: 0.20
+        seed: 1
+
+  - name: protein-BDO-20pct-seed2
+    protein:
+      file: inputs/protein.pdb
+    overrides:
+      cosolvent:
+        volume_fraction: 0.20
+        seed: 2

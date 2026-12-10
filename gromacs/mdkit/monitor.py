@@ -6,9 +6,11 @@ import fcntl
 import json
 import logging
 import os
+import shutil
 import time
 from typing import Callable
 
+from mdkit import __version__
 from mdkit.exceptions import RunError
 from mdkit.io import atomic_write_json
 
@@ -114,6 +116,7 @@ def init_status(
     systems_path: str,
     systems: list,
     step_ids: list,
+    workflow_fingerprint: str = "",
 ) -> dict:
     """``step_ids`` 为 (步骤键, 步骤名) 列表，键如 08_em。
 
@@ -127,6 +130,8 @@ def init_status(
             "systems": os.path.abspath(systems_path),
             "created_at": time.strftime("%Y-%m-%d %H:%M:%S"),
             "work_dir": os.path.abspath(run_dir),
+            "workflow_fingerprint": workflow_fingerprint,
+            "mdkit_version": __version__,
         },
         "systems": {},
     }
@@ -145,15 +150,68 @@ def load_or_init_status(
     systems_path: str,
     systems: list,
     step_ids: list,
+    workflow_fingerprint: str = "",
 ) -> dict:
     state = RunState(run_dir)
     if not state.exists():
         data = init_status(
-            run_dir, run_name, workflow_path, systems_path, systems, step_ids
+            run_dir,
+            run_name,
+            workflow_path,
+            systems_path,
+            systems,
+            step_ids,
+            workflow_fingerprint=workflow_fingerprint,
         )
         state.save(data)
     else:
         data = state.load()
+        stored_fingerprint = (data.get("run") or {}).get("workflow_fingerprint")
+        current_keys = [key for key, _name in step_ids]
+        stored_keys = []
+        for entry in (data.get("systems") or {}).values():
+            stored_keys = list((entry.get("steps") or {}).keys())
+            if stored_keys:
+                break
+        if stored_fingerprint is None:
+            if stored_keys and stored_keys != current_keys:
+                data = _backup_and_reset(
+                    state,
+                    run_dir,
+                    run_name,
+                    workflow_path,
+                    systems_path,
+                    systems,
+                    step_ids,
+                    workflow_fingerprint,
+                )
+            else:
+                data.setdefault("run", {})["workflow_fingerprint"] = (
+                    workflow_fingerprint
+                )
+        elif stored_fingerprint != workflow_fingerprint:
+            data = _backup_and_reset(
+                state,
+                run_dir,
+                run_name,
+                workflow_path,
+                systems_path,
+                systems,
+                step_ids,
+                workflow_fingerprint,
+            )
+        if not data:
+            return state.load()
+        current_names = {system.name for system in systems}
+        removed = [
+            name
+            for name in list((data.get("systems") or {}))
+            if name not in current_names
+        ]
+        if removed:
+            _backup_status(state)
+            for name in removed:
+                del data["systems"][name]
         # Merge any missing systems/steps (e.g. config grew)。
         for system in systems:
             sys_entry = data.setdefault(
@@ -178,4 +236,43 @@ def load_or_init_status(
             for legacy in [k for k in list(steps) if k not in keyset and k in step_names]:
                 del steps[legacy]
         state.save(data)
+    return data
+
+
+def _backup_status(state: RunState) -> str:
+    if not state.exists():
+        return ""
+    stamp = time.strftime("%Y%m%d-%H%M%S", time.localtime())
+    path = os.path.join(state.run_dir, "run_status.%s.bak.json" % stamp)
+    suffix = 1
+    while os.path.exists(path):
+        path = os.path.join(
+            state.run_dir, "run_status.%s-%d.bak.json" % (stamp, suffix)
+        )
+        suffix += 1
+    shutil.copy2(state.path, path)
+    return path
+
+
+def _backup_and_reset(
+    state,
+    run_dir,
+    run_name,
+    workflow_path,
+    systems_path,
+    systems,
+    step_ids,
+    workflow_fingerprint,
+):
+    _backup_status(state)
+    data = init_status(
+        run_dir,
+        run_name,
+        workflow_path,
+        systems_path,
+        systems,
+        step_ids,
+        workflow_fingerprint=workflow_fingerprint,
+    )
+    state.save(data)
     return data

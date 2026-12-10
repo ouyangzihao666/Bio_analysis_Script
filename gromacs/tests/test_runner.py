@@ -272,6 +272,80 @@ steps:
             os.path.join(run_dir, "protA", "06_em", "protA_em.gro"),
         )
 
+    def test_resume_defaults_to_interrupted_md_and_uses_checkpoint(self):
+        systems_path = self._one_system()
+        run_dir = os.path.join(self.ws.root, "result")
+        code, data = self._run(systems_path)
+        self.assertEqual(code, 0)
+        state = RunState(run_dir)
+        payload = state.load()
+        md_state = payload["systems"]["protA"]["steps"]["09_md"]
+        md_state["status"] = "interrupted"
+        md_state["outputs"] = {}
+        payload["systems"]["protA"]["status"] = "interrupted"
+        state.save(payload)
+        stage = os.path.join(run_dir, "protA", "09_md", ".stage")
+        os.makedirs(stage, exist_ok=True)
+        with open(os.path.join(stage, "protA_md.cpt"), "w") as fh:
+            fh.write("checkpoint\n")
+
+        code2, data2 = self._run(systems_path, resume=True)
+        self.assertEqual(code2, 0)
+        commands = data2["systems"]["protA"]["steps"]["09_md"]["commands"]
+        mdrun = [cmd for cmd in commands if "gmx mdrun" in cmd][0]
+        self.assertIn("-cpi", mdrun)
+        self.assertFalse(
+            os.path.isdir(os.path.join(run_dir, "protA", "09_md", ".resume"))
+        )
+
+    def test_resume_cli_command(self):
+        from mdkit.cli import main
+
+        systems_path = self._one_system()
+        run_dir = os.path.join(self.ws.root, "result")
+        code, _data = self._run(systems_path)
+        self.assertEqual(code, 0)
+        state = RunState(run_dir)
+        payload = state.load()
+        payload["systems"]["protA"]["steps"]["09_md"]["status"] = "interrupted"
+        payload["systems"]["protA"]["status"] = "interrupted"
+        state.save(payload)
+        stage = os.path.join(run_dir, "protA", "09_md", ".stage")
+        os.makedirs(stage, exist_ok=True)
+        with open(os.path.join(stage, "protA_md.cpt"), "w") as fh:
+            fh.write("checkpoint\n")
+        with patch.dict(os.environ, self.env), redirect_stdout(StringIO()):
+            code2 = main(
+                ["resume", "-w", self.workflow_path, "-s", systems_path]
+            )
+        self.assertEqual(code2, 0)
+        data2 = RunState(run_dir).load()
+        md_cmds = data2["systems"]["protA"]["steps"]["09_md"]["commands"]
+        self.assertTrue(any("-cpi" in cmd for cmd in md_cmds))
+
+    def test_resume_ignores_incompatible_checkpoint(self):
+        systems_path = self._one_system()
+        run_dir = os.path.join(self.ws.root, "result")
+        code, _data = self._run(systems_path)
+        self.assertEqual(code, 0)
+        state = RunState(run_dir)
+        payload = state.load()
+        md_state = payload["systems"]["protA"]["steps"]["09_md"]
+        md_state["status"] = "interrupted"
+        md_state["outputs"] = {}
+        md_state["running_signature"] = "different-signature"
+        payload["systems"]["protA"]["status"] = "interrupted"
+        state.save(payload)
+        stage = os.path.join(run_dir, "protA", "09_md", ".stage")
+        os.makedirs(stage, exist_ok=True)
+        with open(os.path.join(stage, "protA_md.cpt"), "w") as fh:
+            fh.write("checkpoint\n")
+
+        code2, data2 = self._run(systems_path, resume=True)
+        self.assertEqual(code2, 0)
+        md_cmds = data2["systems"]["protA"]["steps"]["09_md"]["commands"]
+        self.assertFalse(any("-cpi" in cmd for cmd in md_cmds))
+
     def test_upstream_failure_skipped_steps_still_rerun(self):
         """失败级联产生的 skipped 不是人工放行，重跑时必须重新执行。"""
         systems_path = self._one_system()
@@ -723,6 +797,26 @@ class StepExtraArgsTests(unittest.TestCase):
         argv = cmd.calls[0]
         self.assertEqual(argv[0], "solvate")
         self.assertEqual(argv[-2:], ["-maxwarn", "1"])
+
+    def test_command_results_are_available_on_context(self):
+        from mdkit.steps.box import BoxStep
+
+        step = BoxStep()
+        cmd = _FakeCmd()
+        ctx = self._ctx(
+            step,
+            {
+                "box_type": "cubic",
+                "box_distance": 1.2,
+                "center": True,
+                "extra_args": "",
+            },
+            cmd,
+        )
+        step.exec_commands(ctx)
+        self.assertEqual(len(ctx.command_results), 1)
+        self.assertEqual(ctx.command_results[0]["kind"], "gmx")
+        self.assertEqual(ctx.command_results[0]["argv"][0], "editconf")
 
     def test_ignore_step_accepts_extra_args(self):
         from mdkit.steps.env_check import EnvCheckStep

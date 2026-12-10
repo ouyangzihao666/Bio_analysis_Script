@@ -1,0 +1,52 @@
+# Protein-only mixed-solvent workflow.
+#
+# Provide BDO_GMX.itp and BDO_GMX.gro under inputs/ (or change the paths).
+# The cosolvent step must stay before solvate: BDO is inserted into the
+# protein-only box, then water fills the remaining free volume.
+name: protein-cosolvent
+failure_policy: continue
+layout: per_step
+mdp_dir: mdp
+
+steps:
+  - step: env_check
+    params:
+      tools: [gmx]
+
+  - step: protein_prep
+    params:
+      force_field: amber14sb
+      water_model: tip3p
+      remove_water: true
+
+  - step: box
+    params:
+      box_type: octahedron
+      box_distance: 1.2
+
+  - step: cosolvent
+    params:
+      itp: inputs/BDO_GMX.itp
+      gro: inputs/BDO_GMX.gro
+      name: BDO
+      volume_fraction: 0.1
+      density: 1.0053
+      mw: 90.12
+      seed: 1
+      tries: 300
+      radius: 0.0
+
+  - step: solvate
+
+  - step: ions
+    params:
+      positive_ion: NA
+      negative_ion: CL
+      concentration: 0.1
+
+  - step: em
+  - step: nvt
+  - step: npt
+  - step: md
+  - step: index
+  - step: traj_correct

@@ -46,7 +46,7 @@ class _AnalysisStep(Step):
 
 class RmsdStep(_AnalysisStep):
     name = "rmsd"
-    version = "1.0"
+    version = "26.0812.1"
     description = "RMSD 分析"
     inputs = ["md_tpr"]
     param_schema = dict(_AnalysisStep.param_schema)
@@ -69,7 +69,7 @@ class RmsdStep(_AnalysisStep):
 
 class RmsfStep(_AnalysisStep):
     name = "rmsf"
-    version = "1.0"
+    version = "26.0812.1"
     description = "RMSF 分析"
     inputs = ["md_tpr"]
     param_schema = dict(_AnalysisStep.param_schema)
@@ -91,7 +91,7 @@ class RmsfStep(_AnalysisStep):
 
 class GyrateStep(_AnalysisStep):
     name = "gyrate"
-    version = "1.0"
+    version = "26.0812.1"
     description = "回转半径分析"
     inputs = ["md_tpr"]
     param_schema = dict(_AnalysisStep.param_schema)
@@ -113,7 +113,7 @@ class GyrateStep(_AnalysisStep):
 
 class HbondStep(_AnalysisStep):
     name = "hbond"
-    version = "1.0"
+    version = "26.0812.1"
     description = "氢键分析（默认蛋白-配体）"
     inputs = ["md_tpr"]
     param_schema = dict(_AnalysisStep.param_schema)
@@ -136,7 +136,7 @@ class HbondStep(_AnalysisStep):
 
 class DsspStep(_AnalysisStep):
     name = "dssp"
-    version = "1.0"
+    version = "26.0812.1"
     description = "二级结构分析"
     inputs = ["md_tpr"]
     param_schema = dict(_AnalysisStep.param_schema)
@@ -162,7 +162,7 @@ class DsspStep(_AnalysisStep):
 
 class OutpdbStep(_AnalysisStep):
     name = "outpdb"
-    version = "1.0"
+    version = "26.0812.1"
     description = "导出 PDB 结构"
     inputs = ["md_tpr"]
     param_schema = dict(_AnalysisStep.param_schema)

@@ -100,6 +100,201 @@ def append_molecules(top_path: str, entries: List[Tuple[str, int]]) -> None:
         fh.write("\n".join(lines) + "\n")
 
 
+def moleculetype_name(path: str) -> str:
+    """Return the first ``[ moleculetype ]`` name from an ITP file."""
+    with open(path, "r", encoding="utf-8", errors="replace") as fh:
+        lines = fh.read().splitlines()
+    for index, line in enumerate(lines):
+        if not _MOLECULETYPE_HEADER.match(line):
+            continue
+        for candidate in lines[index + 1 :]:
+            stripped = candidate.strip()
+            if not stripped or stripped.startswith(";"):
+                continue
+            return stripped.split()[0]
+    raise ConfigError("itp 中未找到 [ moleculetype ] 名称: %s" % path)
+
+
+def _atomtype_records(lines):
+    records = {}
+    in_section = False
+    for line in lines:
+        stripped = line.strip()
+        if _SECTION_HEADER.match(line):
+            in_section = stripped.lower() == "[ atomtypes ]"
+            continue
+        if not in_section or not stripped or stripped.startswith(";"):
+            continue
+        fields = line.partition(";")[0].split()
+        if len(fields) < 2:
+            continue
+        name = fields[0]
+        signature = tuple(fields)
+        if name in records and records[name][0] != signature:
+            raise ConfigError("atomtype %s 在同一文件中重复定义且参数不一致" % name)
+        records[name] = (signature, line)
+    return records
+
+
+def read_itp_atomtypes(path: str):
+    with open(path, "r", encoding="utf-8", errors="replace") as fh:
+        return _atomtype_records(fh.read().splitlines())
+
+
+def collect_local_atomtypes(top_path: str):
+    """Collect atomtypes from a top and existing local quoted includes."""
+    found = {}
+    visited = set()
+
+    def walk(path):
+        path = os.path.abspath(path)
+        if path in visited:
+            return
+        visited.add(path)
+        with open(path, "r", encoding="utf-8", errors="replace") as fh:
+            lines = fh.read().splitlines()
+        records = _atomtype_records(lines)
+        for name, (signature, line) in records.items():
+            if name in found and found[name][0] != signature:
+                raise ConfigError("atomtype %s 的定义不一致" % name)
+            found[name] = (signature, line)
+        for line in lines:
+            match = _INCLUDE_QUOTED.match(line.strip())
+            if not match:
+                continue
+            target = match.group(1)
+            if not os.path.isabs(target):
+                target = os.path.normpath(
+                    os.path.join(os.path.dirname(path), target)
+                )
+            if os.path.isfile(target):
+                walk(target)
+
+    walk(top_path)
+    return found
+
+
+def _insert_atomtypes(top_path: str, atomtype_lines: List[str]) -> None:
+    if not atomtype_lines:
+        return
+    with open(top_path, "r", encoding="utf-8", errors="replace") as fh:
+        lines = fh.read().splitlines()
+    block = ["[ atomtypes ]"] + atomtype_lines
+    direct = None
+    for index, line in enumerate(lines):
+        if _SECTION_HEADER.match(line) and line.strip().lower() == "[ atomtypes ]":
+            direct = index
+            break
+    if direct is not None:
+        insert_at = len(lines)
+        for index in range(direct + 1, len(lines)):
+            if _SECTION_HEADER.match(lines[index]):
+                insert_at = index
+                break
+        lines[insert_at:insert_at] = atomtype_lines
+    else:
+        insert_at = None
+        for index, line in enumerate(lines):
+            if line.lstrip().startswith("#include"):
+                insert_at = index + 1
+                break
+        if insert_at is None:
+            for index, line in enumerate(lines):
+                if _SECTION_HEADER.match(line):
+                    insert_at = index
+                    break
+        if insert_at is None:
+            insert_at = len(lines)
+        lines[insert_at:insert_at] = [""] + block
+    with open(top_path, "w", encoding="utf-8") as fh:
+        fh.write("\n".join(lines) + "\n")
+
+
+def _write_itp_without_atomtypes(src_path: str, dst_path: str) -> None:
+    with open(src_path, "r", encoding="utf-8", errors="replace") as fh:
+        lines = fh.read().splitlines()
+    out = []
+    in_atomtypes = False
+    for line in lines:
+        if _SECTION_HEADER.match(line):
+            in_atomtypes = line.strip().lower() == "[ atomtypes ]"
+            if in_atomtypes:
+                continue
+        if in_atomtypes:
+            continue
+        out.append(line)
+    with open(dst_path, "w", encoding="utf-8") as fh:
+        fh.write("\n".join(out) + "\n")
+
+
+def prepare_cosolvent_topology(
+    src_top: str,
+    dst_top: str,
+    src_itp: str,
+    dst_itp: str,
+    include_itp: str,
+    name: str,
+    count: int,
+) -> dict:
+    """Copy a top and add one cosolvent include/stoichiometry safely."""
+    actual_name = moleculetype_name(src_itp)
+    if actual_name != name:
+        raise ConfigError(
+            "共溶剂 ITP moleculetype 为 %s，与参数 name=%s 不一致"
+            % (actual_name, name)
+        )
+    absolutize_includes(src_top, dst_top)
+    known = collect_local_atomtypes(dst_top)
+    cos_types = read_itp_atomtypes(src_itp)
+    novel = []
+    for type_name, (signature, line) in cos_types.items():
+        if type_name in known:
+            if known[type_name][0] != signature:
+                raise ConfigError(
+                    "共溶剂 atomtype %s 与现有拓扑定义冲突" % type_name
+                )
+        else:
+            novel.append(line)
+    _insert_atomtypes(dst_top, novel)
+    _write_itp_without_atomtypes(src_itp, dst_itp)
+    with open(dst_top, "r", encoding="utf-8", errors="replace") as fh:
+        lines = fh.read().splitlines()
+    include_line = '#include "%s"' % os.path.abspath(include_itp)
+    if include_line not in [line.strip() for line in lines]:
+        molecules_index = next(
+            (i for i, line in enumerate(lines) if _MOLECULES_HEADER.match(line)),
+            None,
+        )
+        if molecules_index is None:
+            raise ConfigError("混合拓扑缺少 [ molecules ] 区段")
+        lines.insert(molecules_index, include_line)
+    molecules_index = next(
+        (i for i, line in enumerate(lines) if _MOLECULES_HEADER.match(line)),
+        None,
+    )
+    if molecules_index is None:
+        raise ConfigError("混合拓扑缺少 [ molecules ] 区段")
+    end = len(lines)
+    for index in range(molecules_index + 1, len(lines)):
+        if _SECTION_HEADER.match(lines[index]):
+            end = index
+            break
+    for line in lines[molecules_index + 1 : end]:
+        stripped = line.split(";", 1)[0].strip()
+        if stripped and stripped.split()[0] == name:
+            raise ConfigError(
+                "拓扑 [ molecules ] 已存在同名分子 %s，拒绝重复追加" % name
+            )
+    lines.insert(end, "%-12s %d" % (name, count))
+    with open(dst_top, "w", encoding="utf-8") as fh:
+        fh.write("\n".join(lines) + "\n")
+    return {
+        "molecule": name,
+        "count": count,
+        "atomtypes_added": len(novel),
+    }
+
+
 def rename_molecule(itp_path: str, gro_path: str, new_name: str) -> None:
     """Rename the molecule in an acpype-style itp and its matching gro.
 

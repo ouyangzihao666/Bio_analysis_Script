@@ -149,7 +149,7 @@ class _SimulationStep(Step):
 
 class EmStep(_SimulationStep):
     name = "em"
-    version = "1.2"
+    version = "26.1210.1"
     description = "能量最小化"
     inputs = ["ions_gro", "ions_top"]
     chain_inputs = {"em_gro": "ions_gro"}
@@ -184,7 +184,7 @@ class EmStep(_SimulationStep):
 
 class NvtStep(_SimulationStep):
     name = "nvt"
-    version = "1.1"
+    version = "26.1210.1"
     description = "NVT 平衡"
     inputs = ["em_gro", "ions_top"]
     chain_inputs = {"nvt_gro": "em_gro"}
@@ -223,7 +223,7 @@ class NvtStep(_SimulationStep):
 
 class NptStep(_SimulationStep):
     name = "npt"
-    version = "1.2"
+    version = "26.1210.1"
     description = "NPT 平衡"
     inputs = ["nvt_gro", "nvt_cpt", "ions_top"]
     chain_inputs = {"npt_gro": "nvt_gro", "npt_cpt": "nvt_cpt"}
@@ -265,8 +265,9 @@ class NptStep(_SimulationStep):
 
 class MdStep(_SimulationStep):
     name = "md"
-    version = "1.1"
+    version = "26.1210.1"
     description = "生产 MD 模拟"
+    supports_resume = True
     inputs = ["npt_gro", "npt_cpt", "ions_top"]
     chain_inputs = {"md_gro": "npt_gro"}
     param_schema = dict(_SimulationStep.param_schema)
@@ -298,3 +299,14 @@ class MdStep(_SimulationStep):
         mdrun = self._mdrun_args(ctx, "%s_md" % ctx.system.name, tpr)
         to = ctx.params.get("timeout")
         return [("gmx", grompp, None, to), ("gmx", mdrun, None, to)]
+
+    def find_resume_checkpoint(self, ctx):
+        deffnm = "%s_md.cpt" % ctx.system.name
+        candidates = (
+            ctx.path(deffnm),
+            os.path.join(ctx.step_dir, ".resume", deffnm),
+        )
+        for path in candidates:
+            if os.path.isfile(path):
+                return path
+        return None

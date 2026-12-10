@@ -384,6 +384,7 @@ class StepLoadingTests(unittest.TestCase):
                 "from mdkit.steps.base import Step\n"
                 "class MyStep(Step):\n"
                 "    name = 'my_step'\n"
+                "    version = '26.0812.1'\n"
                 "    outputs = [('x', 'x.txt', False)]\n"
             )
         first = load_steps(steps_dir)
@@ -399,11 +400,35 @@ class StepLoadingTests(unittest.TestCase):
                 "from mdkit.steps.base import Step\n"
                 "class OtherStep(Step):\n"
                 "    name = 'other_step'\n"
+                "    version = '26.0812.1'\n"
                 "    outputs = [('y', 'y.txt', False)]\n"
             )
         load_steps(steps_dir)
         self.assertNotIn("other_step", load_builtin_steps())
         self.assertNotIn("other_step", load_steps(None))
+
+    def test_external_step_overrides_same_name_builtin(self):
+        steps_dir = os.path.join(self.ws.root, "override_steps")
+        os.makedirs(steps_dir)
+        with open(
+            os.path.join(steps_dir, "protein_posre.py"), "w", encoding="utf-8"
+        ) as fh:
+            fh.write(
+                "from mdkit.steps.base import Step\n"
+                "class ExternalProteinPosre(Step):\n"
+                "    name = 'protein_posre'\n"
+                "    version = '2.1'\n"
+            )
+        merged = load_steps(steps_dir)
+        builtin = load_builtin_steps()
+        self.assertEqual(
+            type(merged["protein_posre"]).__module__,
+            "mdkit_external_protein_posre",
+        )
+        self.assertEqual(
+            type(builtin["protein_posre"]).__module__,
+            "mdkit.steps.protein_posre",
+        )
 
 
 if __name__ == "__main__":

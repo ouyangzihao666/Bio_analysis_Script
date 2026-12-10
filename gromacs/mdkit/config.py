@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 import logging
 import os
 from typing import Any, Dict, List, Optional
@@ -150,6 +152,23 @@ class WorkflowConfig:
         _require(isinstance(self.dirs, dict), "dirs 必须是映射")
         self.suffixes: Dict[str, str] = data.get("suffixes", {}) or {}
         _require(isinstance(self.suffixes, dict), "suffixes 必须是映射")
+        graph = {
+            "layout": self.layout,
+            "stage_name": self.stage_name,
+            "steps": [
+                {
+                    "name": s.name,
+                    "key": s.key,
+                    "dir": s.dir,
+                    "virtual": s.virtual,
+                    "gate_ref": s.gate_ref,
+                }
+                for s in self.steps
+            ],
+        }
+        self.fingerprint = hashlib.sha256(
+            json.dumps(graph, sort_keys=True, ensure_ascii=False).encode("utf-8")
+        ).hexdigest()
 
     def resolve_mdp_dir(self, builtin_dir: str) -> str:
         if self.mdp_dir:

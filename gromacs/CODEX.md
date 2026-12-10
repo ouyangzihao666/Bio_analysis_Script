@@ -5,6 +5,20 @@
 ## 接口约定
 
 - 所有子命令支持 `--json`，输出为 UTF-8 JSON，字段稳定（`run`/`systems`/`steps`/`summary`/`failures`）
+- mdkit 版本格式为 `年份.月日.当日更新次数`，使用 `YY.MMDD.N`。例如 2026-12-10
+  当天第一次更新为 `26.1210.1`，当天第三次更新为 `26.1210.3`。同一自然日每次完成并交付的
+  代码更新递增最后一位；日期变化后从 `.1` 重新开始
+- `mdkit.__version__` 与 `pyproject.toml` 必须保持一致。`run_status.json`、`plan --json`、
+  `queue.json`、运行报告和生成脚本记录 `mdkit_version`
+- `run_status.json` 的 `run` 和每个步骤状态只记录 `mdkit_version`，不输出步骤版本。
+  Step 的 `version` 仅用于内部实现版本和缓存签名，不写进用户可见状态
+- 内置具体 Step 的 `version` 同样采用 `YY.MMDD.N`。未修改逻辑的历史脚本按最后一次提交日期
+  和当日该文件变更次数回填；本次新增或修改逻辑的步骤使用当前日期版本。外部脚本保持向后兼容，
+  不强制修改历史版本格式；`new-step` 会按当天首次版本自动生成
+- 步骤加载优先级固定为：内置步骤先注册，`steps_dir` 下的外部同名步骤后注册并覆盖内置实现。
+  因此生产 workflow 只要保留 `steps_dir`，外部同名脚本始终优先
+- workflow 与 systems YAML 不设置 schema 版本字段；字段错误、未知参数和非法配置继续由现有
+  `ConfigError` 校验流程处理
 - 退出码：`0` 成功；`1` 配置/环境错误；`2` 有步骤失败；`130` 用户中断
 - 步骤状态：`pending / running / done / skipped / failed / stale / awaiting_input / interrupted`
 - 体系状态：`pending / running / done / failed / paused / interrupted`
@@ -12,10 +26,15 @@
 - 步骤定位：`retry/skip/rollback/clean/--from/mdp-show` 的 `<step>` 支持 步骤键（`08_em`）、步骤名（`em` = 同名第一个）、`名称#N`（`em#2` = 同名第 N 个）
 - 虚拟门：步骤声明 `virtual: true`（或显式 `gate_id`）后只做暂停标记，不占步骤编号、不建目录、不进 `steps`；状态存于 `sys_entry["gates"]`，键为 `manual_check#<gate_id>`，值为 `pending`/`released`，门引用统一为 `manual_check#<数字>`（数字可自定义且工作流内唯一，缺省按出现顺序自动分配）。放行用 `mdkit skip result <system> manual_check#5`；`retry/rollback` 重跑门前的步骤会自动把门重新设防为 `pending`；`clean --from` 也接受门引用（清理门之后的步骤，门状态不变）
 - 同名步骤链式：em/nvt/npt/md 内置 `chain_inputs`，多次出现时自动接续上一次输出（steep→cg→…），`--from` 也可用 `em#2` 精确续跑
+- 工作流图指纹：`run_status.json` 记录 workflow 指纹；步骤顺序/目录/虚拟门变化时，旧状态会备份为
+  `run_status.<时间>.bak.json` 并按当前 workflow/systems 非破坏重置。systems 增删时同名体系保留状态，
+  新增体系初始化，移除体系归档后退出活动状态
 - `mdkit status --json` 对运行中的 mdrun 注入 `progress`：`{step, time_ps, nsteps, percent}`
 - 运行目录：`work_dir`（来自 systems.yaml `work_dir` 或 `--work-dir`），状态文件 `run_status.json`，锁文件 `.mdkit.lock`
 - 渲染后的 mdp 是步骤输出：每步的 `minim.mdp`/`nvt.mdp`/`ions.mdp` 等写在步骤目录（`run_status.json` 中该步 `outputs.mdp`），`grompp -f` 指向它；改 `mdp_overrides` 会让该步签名变化并重算
 - `plan --script` / `--script-dir` 输出可执行 bash 脚本（按步骤分段：目录准备 → mdp 渲染/纯 Python 处理 → 外部命令 → 提交产物）。脚本与 `mdkit run` 共用同一份命令与处理函数定义，但不写 `run_status.json`，因此没有签名失效检测与 `-cpi` 续跑；需要这些能力仍用 `mdkit run`
+- 生成脚本头部记录 `# mdkit version: <版本>`；不记录 workflow/systems schema 版本，也不记录
+  步骤实现版本
 - 拆分步骤：`split_complex`（PyMOL，复合物→蛋白+内嵌配体）、`split_ligand`（确定性解析器）、`pymol_split_ligand`（PyMOL 配体拆分），输出 logical 分别为 `split_protein_pdb`/`split_ligand_pdb:<name>` 与 `ligand_mol:<name>`；`protein_prep`/`ligand_prep` 自动优先消费拆分产物
 - 等待选择：步骤抛 `ChoiceError` 时进入 `awaiting_input` 并记录 `st["choice"]`（question+candidates），用 `ctl retry <system> <step> --select <key>` 回答；回答写入 `st["choice_answer"]` 并在重跑时注入步骤
 - 离子索引：`ions` 步骤的 `positive_ion`/`negative_ion` 为必要参数（无默认值），`index` 步骤据此生成 `Ion` 索引组
@@ -51,6 +70,8 @@ mdkit rollback result <system> <step>
 mdkit clean result <system> --from <step> --yes   # 删除失效输出，谨慎使用；<step> 同上支持 08_em / em / em#2
 
 # 7. 断点续跑 / 强制重跑
+mdkit resume -w ... -s ...                    # 每个体系从自己的首个未完成步骤继续
+mdkit resume -w ... -s ... --from md          # 指定起点，目标及下游失效后重跑
 mdkit run -w ... -s ... --from <step> --force
 
 # 8. 并发运行（资源槽位：槽位参数为 mdrun 额外参数，原样透传）
@@ -135,11 +156,53 @@ mdkit ctl exec stop -q ./batch/queue.json
 checkpoint），应用干预后以 `-cpi` **从中断点续跑**；`ctl retry --force`（或 `ctl force`）
 等同 Ctrl+C，中断后该 step **从头重跑**（修复输入/参数后使用）。
 
+`mdkit resume` 与 `run --from` 的区别：
+
+- `resume` 按 run_status 独立寻找每个体系的首个未完成步骤。
+- 首版仅 `md` 声明 `supports_resume=True`，会查找 `.stage` 或稳定 `.resume` 中的 cpt，
+  校验步骤签名后注入 `-cpi`；em/nvt/npt 和其他步骤从头重跑。
+- checkpoint 使用前会与当前输入、mdp 和参数签名比较；不兼容时自动忽略并重跑。
+- `ctl resume -q queue.json [--system NAME] [--from STEP]` 准备队列续跑，但不会自动启动 watch；
+  随后执行 `ctl exec start`。
+- `plan --script` 当前不支持断点续跑；需要 checkpoint resumption 时必须使用 `mdkit resume`。
+- 新增步骤必须在 `Step.supports_resume` 中明确声明能力，并在支持时实现
+  `find_resume_checkpoint(ctx)`。
+
+## 混合溶剂 `cosolvent`
+
+`cosolvent` 必须在 `box` 之后、`solvate` 之前：
+
+```yaml
+- step: box
+- step: cosolvent
+  params:
+    itp: inputs/BDO_GMX.itp
+    gro: inputs/BDO_GMX.gro
+    name: BDO
+    volume_fraction: 0.20
+    density: 1.0053
+    mw: 90.12
+    seed: 1
+- step: solvate
+```
+
+三种数量模式优先级为 `nmol` > `molarity` > `volume_fraction`。盒子体积从 `box_gro`
+的盒子向量解析；`solvate` 检测到工作流上游存在 `cosolvent` 时自动读取
+`mixed_gro/mixed_top`，否则继续读取普通 `box_gro`。拓扑会复制输入 top、去重 atomtype、
+幂等插入共溶剂 ITP，并在 `[ molecules ]` 末尾追加分子数。输入 top 不会被修改。
+
+计算关系：
+
+```text
+N = round(0.6022 * molarity * V_nm3)
+molarity = 1000 * volume_fraction * density / mw
+```
+
 watch 退出码：`0` 全部完成；`2` 存在 repair-timeout/失败（`--repair-timeout` 默认 30min，
 `--max-wait` 到期亦为 2）；`130` 人工停止（stop 标记/信号）。单 run 监督：
 `mdkit watch <run_dir>`（串行，manual_check/失败暂停放行后自动继续）。
 
-## 安全规则（Codex 必须遵守）
+## 安全规则（必须遵守）
 
 1. **不修改用户模板与输入**：mdp 覆盖只渲染到步骤目录副本；需要改输入时先 `ctx.copy_input()` 到步骤目录再改。
 2. **回退只失效、不删除**：`rollback` 不删文件；删除必须显式 `clean --yes`，生产轨迹删除前先向用户说明。

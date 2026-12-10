@@ -10,7 +10,7 @@ from mdkit.steps._ligsplit import _LigandSplitStep
 
 class PymolSplitLigandStep(_LigandSplitStep):
     name = "pymol_split_ligand"
-    version = "1.0"
+    version = "26.0812.1"
     description = "按名称拆分多分子配体文件（mol2/sdf，PyMOL state 提取）"
     env_requirements = ["pymol"]
 

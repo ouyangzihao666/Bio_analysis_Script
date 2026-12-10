@@ -18,7 +18,7 @@ from mdkit.steps.base import Step
 
 class ComplexMergeStep(Step):
     name = "complex_merge"
-    version = "2.0"
+    version = "26.0919.1"
     description = "蛋白-配体结构与拓扑合并（同名配体按 count 合并）"
     inputs = ["processed_gro", "topol_top"]
     outputs = [

@@ -57,6 +57,7 @@ class PlanScriptTests(unittest.TestCase):
     def test_script_has_sections_python_calls_and_commits(self):
         code, script = self._plan("--script")
         self.assertEqual(code, 0)
+        self.assertIn("# mdkit version:", script)
         self.assertIn("mkdir -p", script)
         self.assertIn('-m mdkit.call', script)
         self.assertIn("gmx pdb2gmx", script)
@@ -78,6 +79,9 @@ class PlanScriptTests(unittest.TestCase):
         code, out = self._plan("--json")
         self.assertEqual(code, 0)
         data = json.loads(out)
+        self.assertTrue(data["mdkit_version"])
+        self.assertNotIn("step_version", data["systems"][0]["steps"][0])
+        self.assertNotIn("mdkit_version", data["systems"][0]["steps"][0])
         steps = data["systems"][0]["steps"]
         box = [s for s in steps if s["step"] == "box"][0]
         editconf = [c for c in box["commands"] if "editconf" in c]

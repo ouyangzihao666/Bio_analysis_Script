@@ -23,7 +23,7 @@ def build_index(structure_gro, protein_gro, ligand_gros, ligand_names, out, ion_
 
 class IndexStep(Step):
     name = "index"
-    version = "1.0"
+    version = "26.0919.1"
     description = "生成自定义索引（每配体独立组，供校正与分析使用）"
     # 透传步骤：当前实现是纯 Python 生成索引，没有 gmx 命令，
     # extra_args 被接受但暂无可附加的命令；若后续引入 make_ndx 会自动透传。

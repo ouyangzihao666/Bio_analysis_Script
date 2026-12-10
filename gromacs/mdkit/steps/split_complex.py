@@ -11,7 +11,7 @@ from mdkit.steps.base import Step
 
 class SplitComplexStep(Step):
     name = "split_complex"
-    version = "1.0"
+    version = "26.1126.1"
     description = "用 PyMOL 将复合物拆分为蛋白与内嵌配体（同名配体按 resid 区分）"
     inputs = []
     outputs = []

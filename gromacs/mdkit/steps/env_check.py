@@ -9,7 +9,7 @@ from mdkit.steps.base import Step
 
 class EnvCheckStep(Step):
     name = "env_check"
-    version = "1.0"
+    version = "26.0918.1"
     description = "检查 gmx、PyYAML 与所需工具是否可用"
     inputs = []
     outputs = []
