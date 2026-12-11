@@ -37,6 +37,7 @@ class Runner:
         from_step: Optional[str] = None,
         force: bool = False,
         resume: bool = False,
+        safe: bool = False,
         timeout: Optional[float] = None,
         log=None,
     ):
@@ -47,6 +48,7 @@ class Runner:
         self.from_step = from_step
         self.force = force
         self.resume = resume
+        self.safe = safe
         self.timeout = timeout
         self.log = log if log is not None else logging.getLogger("mdkit")
         self.steps = load_steps(workflow.resolve_steps_dir())
@@ -504,14 +506,16 @@ class Runner:
             st["note"] = None
             self.state.save(data)
 
-            tx = Transaction(step_dir, stage_name=self.workflow.stage_name)
+            tx = Transaction(
+                step_dir, stage_name=self.workflow.stage_name, safe=self.safe
+            )
             resume_ctx = self._make_ctx(
                 system,
                 spec,
                 step,
                 params,
                 step_dir,
-                tx.stage_dir,
+                tx.stage_dir if self.safe else step_dir,
                 registry,
                 self.workflow.resolve_mdp_dir(self._builtin_mdp_dir()),
                 choice_answer=st.get("choice_answer"),

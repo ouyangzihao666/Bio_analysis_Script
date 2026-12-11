@@ -249,7 +249,7 @@ def run_bench(
             if not fresh:
                 raise ConfigError(
                     "测试目录已包含历史运行: %s；基准要求全新 10ns，"
-                    "请改用新的 --work-dir-base 或加 --fresh 删除重建" % test_dir
+                    "请改用新的 --work-dir 或加 --fresh 删除重建" % test_dir
                 )
             if log:
                 log.info("--fresh：删除历史测试目录 %s", test_dir)

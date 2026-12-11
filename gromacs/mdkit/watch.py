@@ -48,6 +48,7 @@ class Watch:
         interval_min: float = 3.0,
         repair_timeout_min: float = 30.0,
         max_wait_min: Optional[float] = None,
+        safe: bool = False,
         log=None,
         json_events: bool = False,
     ):
@@ -58,6 +59,7 @@ class Watch:
         self.interval = max(1.0, interval_min * 60.0)
         self.repair_timeout = repair_timeout_min * 60.0
         self.max_wait = max_wait_min * 60.0 if max_wait_min else None
+        self.safe = bool(safe)
         self.log = log
         self.json_events = json_events
         self.spawned = {}
@@ -259,6 +261,8 @@ class Watch:
             ]
             if item.get("mode") == "resume" and item.get("resume_from"):
                 argv += ["--from", item["resume_from"]]
+            if self.safe:
+                argv.append("--safe")
             console_path = os.path.join(
                 os.path.dirname(run_dir), "console_%s.log" % item["name"]
             )
@@ -306,6 +310,8 @@ class Watch:
             self.run_dir,
             "--json",
         ]
+        if self.safe:
+            argv.append("--safe")
         console_path = os.path.join(
             os.path.dirname(self.run_dir), "console_%s.log" % os.path.basename(self.run_dir)
         )
@@ -413,8 +419,12 @@ class Watch:
                 continue
             step_dir = step_dir_for(self.workflow, item["run_dir"], item["name"], spec)
             deffnm = "%s_%s" % (item["name"], spec.name)
-            cpt = os.path.join(step_dir, self.workflow.stage_name, deffnm + ".cpt")
-            if not os.path.isfile(cpt):
+            candidates = (
+                os.path.join(step_dir, deffnm + ".cpt"),
+                os.path.join(step_dir, self.workflow.stage_name, deffnm + ".cpt"),
+            )
+            cpt = next((path for path in candidates if os.path.isfile(path)), None)
+            if cpt is None:
                 continue
             res_dir = os.path.join(step_dir, ".resume")
             os.makedirs(res_dir, exist_ok=True)
@@ -622,6 +632,7 @@ def run_watch(
     interval_min=3.0,
     repair_timeout_min=30.0,
     max_wait_min=None,
+    safe=False,
     log=None,
     json_events=False,
 ) -> int:
@@ -631,6 +642,7 @@ def run_watch(
         interval_min=interval_min,
         repair_timeout_min=repair_timeout_min,
         max_wait_min=max_wait_min,
+        safe=safe,
         log=log,
         json_events=json_events,
     )

@@ -31,8 +31,13 @@
   新增体系初始化，移除体系归档后退出活动状态
 - `mdkit status --json` 对运行中的 mdrun 注入 `progress`：`{step, time_ps, nsteps, percent}`
 - 运行目录：`work_dir`（来自 systems.yaml `work_dir` 或 `--work-dir`），状态文件 `run_status.json`，锁文件 `.mdkit.lock`
+- 默认执行直接写入步骤目录，不创建 `.stage`。`run/resume/plan/batch/ctl exec start` 增加 `--safe` 后启用
+  `.stage` 事务模式：外部命令在临时目录执行，成功后才提交产物
 - 渲染后的 mdp 是步骤输出：每步的 `minim.mdp`/`nvt.mdp`/`ions.mdp` 等写在步骤目录（`run_status.json` 中该步 `outputs.mdp`），`grompp -f` 指向它；改 `mdp_overrides` 会让该步签名变化并重算
-- `plan --script` / `--script-dir` 输出可执行 bash 脚本（按步骤分段：目录准备 → mdp 渲染/纯 Python 处理 → 外部命令 → 提交产物）。脚本与 `mdkit run` 共用同一份命令与处理函数定义，但不写 `run_status.json`，因此没有签名失效检测与 `-cpi` 续跑；需要这些能力仍用 `mdkit run`
+- `plan --script` / `--script-dir` 输出可执行 bash 脚本。脚本用 `WORK_DIR`、`SYSTEM`、`SYSTEM_DIR`、
+  `STEP_DIR`、`STAGE`、`SYSTEM_SLOT`、`SLOT_ARGS` 变量组织命令；默认直接写步骤目录，`SAFE=1`
+  时使用 `.stage`。虚拟门使用交互式 `read` 暂停，按 Enter 继续；设置 `MDKIT_AUTO_RELEASE=1`
+  可自动放行。脚本不写 `run_status.json`，因此没有签名失效检测与 `-cpi` 续跑；需要这些能力仍用 `mdkit run`
 - 生成脚本头部记录 `# mdkit version: <版本>`；不记录 workflow/systems schema 版本，也不记录
   步骤实现版本
 - 拆分步骤：`split_complex`（PyMOL，复合物→蛋白+内嵌配体）、`split_ligand`（确定性解析器）、`pymol_split_ligand`（PyMOL 配体拆分），输出 logical 分别为 `split_protein_pdb`/`split_ligand_pdb:<name>` 与 `ligand_mol:<name>`；`protein_prep`/`ligand_prep` 自动优先消费拆分产物
@@ -75,12 +80,12 @@ mdkit resume -w ... -s ... --from md          # 指定起点，目标及下游�
 mdkit run -w ... -s ... --from <step> --force
 
 # 8. 并发运行（资源槽位：槽位参数为 mdrun 额外参数，原样透传）
-mdkit batch -w ... -s ... --work-dir-base ./batch \
+mdkit batch -w ... -s ... --work-dir ./batch \
   --slot "-ntomp 32 -gpu_id 1 -pinoffset 64" \
   --slot "-ntmpi 1 -ntomp 32 -gpu_id 0"
 
 # 9. 基准测试（串行测试套件 + 3-7ns 窗口采样 GPU/CPU）
-mdkit bench -w ... -s ... --work-dir-base ./bench --suite bench.yaml
+mdkit bench -w ... -s ... --work-dir ./bench --suite bench.yaml
 ```
 
 `mdkit batch/bench` 的槽位参数与用户 extra_args 经**选项级去重合并**（gmx 不接受重复选项），
@@ -96,7 +101,7 @@ mdkit bench -w ... -s ... --work-dir-base ./bench --suite bench.yaml
 ```bash
 # 0. 建队列（slots/concurrency 来自 systems.yaml 顶层；--slot 可追加，数字自动续编）
 mdkit ctl init -w configs/workflow_complex.yaml -s configs/systems.yaml \
-  --work-dir-base ./batch [--concurrency 4]
+  --work-dir ./batch [--concurrency 4]
 
 # 1. 启动执行器（后台；日志 work_dir_base/watch.log）
 mdkit ctl exec start -q ./batch/queue.json [--interval 3] [--repair-timeout 30]

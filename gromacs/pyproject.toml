@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "mdkit"
-version = "26.1210.1"
+version = "26.1211.1"
 description = "模块化 GROMACS MD 工作流工具"
 requires-python = ">=3.9"
 dependencies = ["PyYAML"]

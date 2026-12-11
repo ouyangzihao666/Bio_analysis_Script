@@ -1,5 +1,14 @@
 # mdkit 更新日志
 
+## 26.1211.1 - 2026-12-11
+
+- 统一批量与队列入口的工作目录参数名为 `--work-dir`。
+- `run`、`resume`、`plan`、`batch` 和 `ctl exec start` 新增 `--safe`。
+- 默认执行直接在步骤目录写入产物；`--safe` 才启用 `.stage` 事务暂存与提交。
+- 生成的 shell 脚本使用 `WORK_DIR`、`SYSTEM`、`STEP_DIR`、`STAGE`、`SLOT_ARGS` 等变量组织命令。
+- 生成脚本中的虚拟门改为真实交互暂停，按 Enter 继续，支持 `MDKIT_AUTO_RELEASE=1` 自动放行。
+- 进度和中断 checkpoint 检测同时兼容直接步骤目录与 `.stage`。
+
 ## 26.1210.1 - 2026-12-10
 
 本次更新引入混合溶剂体系、生产 MD 断点续跑、内置蛋白位置约束步骤，以及新的日期版本规范。

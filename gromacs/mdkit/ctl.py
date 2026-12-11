@@ -338,6 +338,8 @@ def ctl_exec(args, log) -> int:
             argv += ["--repair-timeout", str(args.repair_timeout)]
         if getattr(args, "max_wait", None):
             argv += ["--max-wait", str(args.max_wait)]
+        if getattr(args, "safe", False):
+            argv.append("--safe")
         log_path = os.path.join(data0["queue"]["work_dir_base"], "watch.log")
         fh = open(log_path, "a", encoding="utf-8")
         proc = subprocess.Popen(

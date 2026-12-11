@@ -75,6 +75,69 @@ class PlanScriptTests(unittest.TestCase):
         self.assertTrue(editconf, script)
         self.assertIn("-nb cpu", editconf[0])
 
+    def test_script_uses_human_readable_variables(self):
+        code, script = self._plan("--script")
+        self.assertEqual(code, 0)
+        for expected in (
+            'WORK_DIR="${WORK_DIR:-',
+            'SYSTEM="${SYSTEM:-protA}"',
+            'SYSTEM_DIR="$WORK_DIR/$SYSTEM"',
+            'SYSTEM_SLOT="${SYSTEM_SLOT:-',
+            'SLOT_ARGS="${SLOT_ARGS:-',
+            'SAFE="${SAFE:-0}"',
+            'STEP_DIR="$SYSTEM_DIR"/',
+            '"$STEP_DIR/',
+            '" ${SLOT_ARGS}',
+        ):
+            self.assertIn(expected, script)
+
+    def test_safe_script_defaults_to_stage(self):
+        code, script = self._plan("--safe", "--script")
+        self.assertEqual(code, 0)
+        self.assertIn('SAFE="${SAFE:-1}"', script)
+        self.assertIn('STAGE="$STEP_DIR/.stage"', script)
+
+    def test_virtual_gate_pauses_generated_script(self):
+        workflow = self.ws.write(
+            "workflow_gate.yaml",
+            "name: gate-script\nfailure_policy: continue\nlayout: per_step\n"
+            "mdp_dir: %s\n"
+            "steps:\n"
+            "  - step: env_check\n"
+            "  - step: manual_check\n"
+            "    virtual: true\n"
+            '    params:\n      message: "请检查"\n'
+            "  - step: box\n" % MDP_DIR,
+        )
+        out_dir = os.path.join(self.ws.root, "gate-scripts")
+        out = io.StringIO()
+        with patch.dict(os.environ, self.env), redirect_stdout(out):
+            code = main(
+                [
+                    "plan",
+                    "-w",
+                    workflow,
+                    "-s",
+                    self.systems,
+                    "--script-dir",
+                    out_dir,
+                ]
+            )
+        self.assertEqual(code, 0)
+        script = os.path.join(out_dir, "protA.sh")
+        run = subprocess.run(
+            ["bash", script],
+            cwd=REPO,
+            env=self.env,
+            input="\n",
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        self.assertEqual(run.returncode, 0, run.stderr[-1000:])
+        self.assertIn("[虚拟门]", run.stdout)
+        self.assertIn("请检查", run.stdout)
+
     def test_json_commands_include_passthrough_extra_args(self):
         code, out = self._plan("--json")
         self.assertEqual(code, 0)

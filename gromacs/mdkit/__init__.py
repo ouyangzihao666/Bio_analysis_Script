@@ -1,3 +1,3 @@
 """mdkit - modular GROMACS MD workflow toolkit."""
 
-__version__ = "26.1210.1"
+__version__ = "26.1211.1"

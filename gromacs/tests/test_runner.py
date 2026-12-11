@@ -135,6 +135,34 @@ steps:
         self.assertEqual(os.path.getmtime(md_gro), before)
         self.assertEqual(data2["systems"]["protA"]["status"], "done")
 
+    def test_default_run_does_not_use_stage(self):
+        systems_path = self._one_system()
+        code, data = self._run(systems_path)
+        self.assertEqual(code, 0)
+        commands = data["systems"]["protA"]["steps"]["06_em"]["commands"]
+        self.assertFalse(any("/.stage/" in command for command in commands))
+        self.assertTrue(
+            all(
+                not os.path.isdir(
+                    os.path.join(
+                        self.ws.root,
+                        "result",
+                        "protA",
+                        key,
+                        ".stage",
+                    )
+                )
+                for key in ("03_box", "06_em", "09_md")
+            )
+        )
+
+    def test_safe_run_uses_stage_paths(self):
+        systems_path = self._one_system()
+        code, data = self._run(systems_path, safe=True)
+        self.assertEqual(code, 0)
+        commands = data["systems"]["protA"]["steps"]["06_em"]["commands"]
+        self.assertTrue(any("/.stage/" in command for command in commands))
+
     def test_execution_resource_change_does_not_recompute(self):
         """放行前后换槽位，已完成步骤应继续命中签名缓存。"""
         with open(self.workflow_path, encoding="utf-8") as fh:
@@ -464,7 +492,6 @@ steps:
                 work_dir,
                 "protA",
                 "09_md",
-                ".stage",
                 "protA_md.mdrun.out",
             )
             deadline = time.time() + 30

@@ -68,6 +68,18 @@ class TransactionTests(unittest.TestCase):
         self.assertTrue(os.path.isfile(final["a"]))
         self.assertFalse(os.path.exists(os.path.join(self.ws.root, "step", ".work")))
 
+    def test_unsafe_transaction_writes_directly_to_step_dir(self):
+        step = os.path.join(self.ws.root, "step_unsafe")
+        tx = Transaction(step, safe=False)
+        active = tx.begin()
+        self.assertEqual(active, step)
+        self.assertFalse(os.path.exists(tx.stage_dir))
+        with open(os.path.join(active, "out.txt"), "w") as fh:
+            fh.write("x")
+        final = tx.commit({"out": "out.txt"}, {"out": False})
+        self.assertEqual(final["out"], os.path.join(step, "out.txt"))
+        self.assertTrue(os.path.isfile(final["out"]))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -10,13 +10,20 @@ from mdkit.exceptions import StepError
 
 
 class Transaction:
-    """Runs a step inside ``<step_dir>/.stage`` and commits declared outputs."""
+    """Runs a step directly or inside ``<step_dir>/.stage`` in safe mode."""
 
-    def __init__(self, step_dir: str, stage_name: str = ".stage"):
+    def __init__(
+        self, step_dir: str, stage_name: str = ".stage", safe: bool = True
+    ):
         self.step_dir = os.path.abspath(step_dir)
         self.stage_dir = os.path.join(self.step_dir, stage_name)
+        self.safe = bool(safe)
 
     def begin(self) -> str:
+        if not self.safe:
+            shutil.rmtree(self.stage_dir, ignore_errors=True)
+            os.makedirs(self.step_dir, exist_ok=True)
+            return self.step_dir
         if os.path.isdir(self.stage_dir):
             shutil.rmtree(self.stage_dir)
         os.makedirs(self.stage_dir, exist_ok=True)
@@ -41,7 +48,11 @@ class Transaction:
         final = {}
         missing = []
         for logical, rel in outputs.items():
-            base = self.step_dir if logical in in_place else self.stage_dir
+            base = (
+                self.step_dir
+                if logical in in_place or not self.safe
+                else self.stage_dir
+            )
             src = os.path.join(base, rel)
             if not os.path.exists(src):
                 if optional.get(logical):
@@ -56,7 +67,7 @@ class Transaction:
         # 必需输出全部通过校验后才开始搬移（in_place 输出已在步骤目录里，
         # 无需也不应再搬一次）。
         for logical, rel in outputs.items():
-            if logical not in final or logical in in_place:
+            if logical not in final or logical in in_place or not self.safe:
                 continue
             src = os.path.join(self.stage_dir, rel)
             dst = os.path.join(self.step_dir, rel)
@@ -68,7 +79,7 @@ class Transaction:
         return final
 
     def abort(self, keep_stage: bool = True) -> None:
-        if not keep_stage:
+        if self.safe and not keep_stage:
             shutil.rmtree(self.stage_dir, ignore_errors=True)
 
 

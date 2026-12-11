@@ -103,6 +103,7 @@ def cmd_doctor(args, log) -> int:
 def _plan_data(args, log) -> dict:
     """构造 plan 结构：每一步的目录、参数、输入、动作与输出。"""
     workflow, systems_cfg, work_dir = _load_pair(args)
+    safe = bool(getattr(args, "safe", False))
     steps = load_steps(workflow.resolve_steps_dir())
     for spec in workflow.steps:
         if spec.name not in steps:
@@ -117,6 +118,7 @@ def _plan_data(args, log) -> dict:
         "work_dir": work_dir,
         "layout": workflow.layout,
         "failure_policy": workflow.failure_policy,
+        "safe": safe,
         "systems": [],
     }
     for system in _selected(systems_cfg, args.system):
@@ -141,7 +143,9 @@ def _plan_data(args, log) -> dict:
                 steps_out.append(rec)
                 continue
             step_dir = step_dir_for(workflow, work_dir, system.name, spec)
-            stage_dir = os.path.join(step_dir, workflow.stage_name)
+            stage_dir = (
+                os.path.join(step_dir, workflow.stage_name) if safe else step_dir
+            )
             chain_prev = workflow.chain_prev(spec)
             inputs = {}
             resolved = step.resolve_inputs_for(
@@ -169,6 +173,7 @@ def _plan_data(args, log) -> dict:
                 "inputs": inputs,
                 "description": step.description,
                 "stage_name": workflow.stage_name,
+                "safe": safe,
             }
             if "mdp" in params:
                 rec["mdp"] = {
@@ -242,6 +247,13 @@ def _plan_data(args, log) -> dict:
         result["systems"][-1]["review_notes"] = getattr(
             system, "review_notes", []
         )
+        slot = system.slot
+        if slot is None and systems_cfg.slots:
+            slot = systems_cfg.slots[0]["index"]
+        result["systems"][-1]["system_slot"] = slot
+        result["systems"][-1]["slot_args"] = (
+            systems_cfg.template_args(slot) if slot is not None else ""
+        )
     return result
 
 
@@ -254,7 +266,10 @@ def cmd_plan(args, log) -> int:
     if getattr(args, "script", False):
         for sys_rec in result["systems"]:
             print(render_system_script(
-                sys_rec, result["workflow"], result["work_dir"]
+                sys_rec,
+                result["workflow"],
+                result["work_dir"],
+                safe=bool(result.get("safe", False)),
             ), end="")
         return EXIT_OK
     if args.json:
@@ -289,6 +304,7 @@ def cmd_run(args, log) -> int:
         system_filter=args.system or None,
         from_step=args.from_step,
         force=args.force,
+        safe=args.safe,
         timeout=args.timeout,
         log=log,
     )
@@ -320,6 +336,7 @@ def cmd_resume(args, log) -> int:
         from_step=args.from_step,
         force=False,
         resume=True,
+        safe=args.safe,
         timeout=args.timeout,
         log=log,
     )
@@ -334,7 +351,13 @@ def cmd_batch(args, log) -> int:
 
     slots = parse_slots(args.slot, args.resources)
     validate_slots(slots)
-    scheduler = SlotScheduler(args.workflow, args.systems, args.work_dir_base, log=log)
+    scheduler = SlotScheduler(
+        args.workflow,
+        args.systems,
+        args.work_dir_base,
+        log=log,
+        safe=args.safe,
+    )
     names = args.system or [s.name for s in scheduler.systems_cfg.systems]
     results, wall, _test_dir = scheduler.run_test("batch", names, slots)
     failed = any(r["exit"] != 0 for r in results.values())
@@ -378,6 +401,7 @@ def cmd_watch(args, log) -> int:
         interval_min=args.interval,
         repair_timeout_min=args.repair_timeout,
         max_wait_min=args.max_wait,
+        safe=getattr(args, "safe", False),
         log=log,
         json_events=args.json,
     )
@@ -841,6 +865,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("-s", "--systems", required=True)
     p.add_argument("--system", action="append")
     p.add_argument("--work-dir")
+    p.add_argument("--safe", action="store_true", help="启用 .stage 事务暂存")
     p.add_argument(
         "--script",
         action="store_true",
@@ -860,6 +885,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--from", dest="from_step", help="从指定步骤开始")
     p.add_argument("--force", action="store_true", help="强制重跑已完成的步骤")
     p.add_argument("--work-dir")
+    p.add_argument("--safe", action="store_true", help="启用 .stage 事务暂存")
     p.add_argument("--timeout", type=float, default=None, help="单条命令超时秒数")
     p.add_argument("--json", action="store_true")
     p.add_argument("--verbose", action="store_true")
@@ -871,6 +897,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--system", action="append")
     p.add_argument("--from", dest="from_step", help="从指定步骤开始")
     p.add_argument("--work-dir")
+    p.add_argument("--safe", action="store_true", help="启用 .stage 事务暂存")
     p.add_argument("--timeout", type=float, default=None, help="单条命令超时秒数")
     p.add_argument("--json", action="store_true")
     p.add_argument("--verbose", action="store_true")
@@ -886,17 +913,18 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("batch", help="按资源槽位并发运行多个体系")
     p.add_argument("-w", "--workflow", required=True)
     p.add_argument("-s", "--systems", required=True)
-    p.add_argument("--work-dir-base", required=True)
+    p.add_argument("--work-dir", dest="work_dir_base", required=True)
     p.add_argument("--slot", action="append", default=[], help="槽位额外参数串（可重复）")
     p.add_argument("--resources", help="槽位资源 YAML")
     p.add_argument("--system", action="append")
+    p.add_argument("--safe", action="store_true", help="子 run 启用 .stage 事务暂存")
     p.add_argument("--json", action="store_true")
     p.set_defaults(func=cmd_batch)
 
     p = sub.add_parser("bench", help="基准测试套件（串行测试 + GPU/CPU 采样）")
     p.add_argument("-w", "--workflow", required=True)
     p.add_argument("-s", "--systems", required=True)
-    p.add_argument("--work-dir-base", required=True)
+    p.add_argument("--work-dir", dest="work_dir_base", required=True)
     p.add_argument("--suite", required=True, help="bench.yaml 套件文件")
     p.add_argument("--system", action="append")
     p.add_argument(
@@ -932,7 +960,7 @@ def build_parser() -> argparse.ArgumentParser:
     pp = ctl_sub.add_parser("init", help="创建队列")
     pp.add_argument("-w", "--workflow", required=True)
     pp.add_argument("-s", "--systems", required=True)
-    pp.add_argument("--work-dir-base", required=True)
+    pp.add_argument("--work-dir", dest="work_dir_base", required=True)
     pp.add_argument("--concurrency", type=int, default=None)
     pp.add_argument("--slot", action="append", default=[], help="追加 mdrun 参数串（数字自动续编）")
     pp.add_argument("--system", action="append")
@@ -963,6 +991,7 @@ def build_parser() -> argparse.ArgumentParser:
     ep.add_argument("--interval", type=float, default=3.0, help="轮询间隔（分钟，默认 3）")
     ep.add_argument("--repair-timeout", type=float, default=30.0, help="修复等待（分钟，默认 30，0=不限时）")
     ep.add_argument("--max-wait", type=float, default=None, help="最大运行时长（分钟）")
+    ep.add_argument("--safe", action="store_true", help="子 run 启用 .stage 事务暂存")
     ep.add_argument("--json", action="store_true")
     ep.set_defaults(func=ctl_exec)
     ep = esub.add_parser("stop")
@@ -1035,6 +1064,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--interval", type=float, default=3.0, help="轮询间隔（分钟，默认 3）")
     p.add_argument("--repair-timeout", type=float, default=30.0, help="修复等待（分钟，默认 30，0=不限时）")
     p.add_argument("--max-wait", type=float, default=None, help="最大运行时长（分钟，到期未完成退出 2）")
+    p.add_argument("--safe", action="store_true", help="子 run 启用 .stage 事务暂存")
     p.add_argument("--json", action="store_true", help="输出 JSON 事件行")
     p.set_defaults(func=cmd_watch)
 

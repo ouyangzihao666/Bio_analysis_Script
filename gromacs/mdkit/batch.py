@@ -184,11 +184,14 @@ def merged_extra_for_step(workflow, steps, system, step_name: str, slot_args: st
 class SlotScheduler:
     """Runs a set of systems concurrently, one per free slot."""
 
-    def __init__(self, workflow_path, systems_path, work_dir_base, log=None):
+    def __init__(
+        self, workflow_path, systems_path, work_dir_base, log=None, safe=False
+    ):
         self.workflow = load_workflow(workflow_path)
         self.systems_cfg = load_systems(systems_path)
         self.work_dir_base = os.path.abspath(work_dir_base)
         self.log = log
+        self.safe = bool(safe)
         self.steps = load_steps(self.workflow.resolve_steps_dir())
         self.md_spec = self.workflow.step_by_name("md")
         if self.md_spec is None:
@@ -233,6 +236,8 @@ class SlotScheduler:
             run_dir,
             "--json",
         ]
+        if self.safe:
+            argv.append("--safe")
         proc = subprocess.Popen(argv, stdout=console, stderr=subprocess.STDOUT)
         return proc, run_dir, console
 

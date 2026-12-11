@@ -314,7 +314,7 @@ class CtlUnitTests(unittest.TestCase):
             wf,
             "-s",
             systems,
-            "--work-dir-base",
+            "--work-dir",
             outbase,
         )
         self.assertEqual(r.returncode, 0, r.stderr)
@@ -347,7 +347,7 @@ class CtlUnitTests(unittest.TestCase):
             wf,
             "-s",
             systems,
-            "--work-dir-base",
+            "--work-dir",
             outbase,
         )
         self.assertEqual(r.returncode, 0, r.stderr)
@@ -402,7 +402,7 @@ class WatchIntegrationTests(unittest.TestCase):
 
     def _init_queue(self, systems_block, workflow=None, concurrency=None):
         wf = workflow or _workflow(self.ws)
-        argv = ["ctl", "init", "-w", wf, "-s", systems_block, "--work-dir-base", self.outbase]
+        argv = ["ctl", "init", "-w", wf, "-s", systems_block, "--work-dir", self.outbase]
         if concurrency:
             argv += ["--concurrency", str(concurrency)]
         r = _run_cli(self._env(), *argv)

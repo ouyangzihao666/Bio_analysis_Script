@@ -47,10 +47,13 @@ def step_progress(workflow, run_dir: str, system_name: str, step_name: str):
         step_dir = step_dir_for(workflow, run_dir, system_name, spec)
         remaining = None
         # mdrun 输出文件按步骤名（em/nvt/npt/md）命名，而不是步骤键（08_em/14_md）。
-        out = os.path.join(
-            step_dir, ".stage", "%s_%s.mdrun.out" % (system_name, spec.name)
+        out_name = "%s_%s.mdrun.out" % (system_name, spec.name)
+        out_candidates = (
+            os.path.join(step_dir, out_name),
+            os.path.join(step_dir, ".stage", out_name),
         )
-        if os.path.isfile(out):
+        out = next((path for path in out_candidates if os.path.isfile(path)), None)
+        if out:
             for line in _read_tail(out).splitlines():
                 low = line.lower()
                 if (
@@ -59,8 +62,13 @@ def step_progress(workflow, run_dir: str, system_name: str, step_name: str):
                     or "finish" in low
                 ):
                     remaining = line.strip()
-        log = os.path.join(step_dir, ".stage", "%s_%s.log" % (system_name, spec.name))
-        if not os.path.isfile(log):
+        log_name = "%s_%s.log" % (system_name, spec.name)
+        log_candidates = (
+            os.path.join(step_dir, log_name),
+            os.path.join(step_dir, ".stage", log_name),
+        )
+        log = next((path for path in log_candidates if os.path.isfile(path)), None)
+        if not log:
             if remaining is None:
                 return None
             return {
