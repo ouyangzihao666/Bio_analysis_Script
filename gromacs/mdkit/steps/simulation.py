@@ -149,7 +149,7 @@ class _SimulationStep(Step):
 
 class EmStep(_SimulationStep):
     name = "em"
-    version = "26.1210.1"
+    version = "26.1213.1"
     description = "能量最小化"
     inputs = ["ions_gro", "ions_top"]
     chain_inputs = {"em_gro": "ions_gro"}
@@ -184,7 +184,7 @@ class EmStep(_SimulationStep):
 
 class NvtStep(_SimulationStep):
     name = "nvt"
-    version = "26.1210.1"
+    version = "26.1213.1"
     description = "NVT 平衡"
     inputs = ["em_gro", "ions_top"]
     chain_inputs = {"nvt_gro": "em_gro"}
@@ -223,7 +223,7 @@ class NvtStep(_SimulationStep):
 
 class NptStep(_SimulationStep):
     name = "npt"
-    version = "26.1210.1"
+    version = "26.1213.1"
     description = "NPT 平衡"
     inputs = ["nvt_gro", "nvt_cpt", "ions_top"]
     chain_inputs = {"npt_gro": "nvt_gro", "npt_cpt": "nvt_cpt"}
@@ -265,7 +265,7 @@ class NptStep(_SimulationStep):
 
 class MdStep(_SimulationStep):
     name = "md"
-    version = "26.1210.1"
+    version = "26.1213.1"
     description = "生产 MD 模拟"
     supports_resume = True
     inputs = ["npt_gro", "npt_cpt", "ions_top"]

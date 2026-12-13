@@ -1,5 +1,12 @@
 # mdkit 更新日志
 
+## 26.1213.1 - 2026-12-13
+
+- 修复批量/队列单体系运行目录重复嵌套 SYSTEM 的问题。
+- `run_dir=batch/SYSTEM` 时步骤目录现在直接为 `run_dir/step`，不再生成 `run_dir/SYSTEM/step`。
+- 文件 registry、步骤目录、进度解析、clean/retry 和断点续跑统一使用同一体系目录解析规则。
+- em/nvt/npt/md 步骤版本更新为 `26.1213.1`。
+
 ## 26.1211.1 - 2026-12-11
 
 - 统一批量与队列入口的工作目录参数名为 `--work-dir`。

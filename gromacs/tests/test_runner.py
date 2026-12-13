@@ -22,6 +22,8 @@ from mdkit.runner import (
     cmd_clean,
     cmd_retry,
     cmd_skip,
+    registry_root_dir,
+    system_dir_for,
 )
 
 from tests.helpers import TempWorkspace, make_fake_gmx, with_fake_path
@@ -731,6 +733,20 @@ class StepKeyResolutionTests(unittest.TestCase):
         self.assertEqual(_resolve_step_key(steps, "em#101"), "101_em")
         self.assertEqual(_resolve_step_key(steps, "101_em"), "101_em")
         self.assertIsNone(_resolve_step_key(steps, "em#102"))
+
+    def test_per_system_run_dir_is_not_nested_again(self):
+        self.assertEqual(
+            system_dir_for("/batch/TV-FDME-27-No2", "TV-FDME-27-No2"),
+            "/batch/TV-FDME-27-No2",
+        )
+        self.assertEqual(
+            system_dir_for("/batch", "TV-FDME-27-No2"),
+            "/batch/TV-FDME-27-No2",
+        )
+        self.assertEqual(
+            registry_root_dir("/batch/TV-FDME-27-No2", "TV-FDME-27-No2"),
+            "/batch",
+        )
 
 
 class InputHashCacheTests(unittest.TestCase):

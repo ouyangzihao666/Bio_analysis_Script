@@ -594,7 +594,7 @@ class WatchIntegrationTests(unittest.TestCase):
                 lambda d: d["items"]["protA"]["status"] == "running",
             )
             # wait until the md step itself is running
-            md_dir = os.path.join(self.outbase, "protA", "protA")
+            md_dir = os.path.join(self.outbase, "protA")
             deadline = time.time() + 60
             while time.time() < deadline:
                 rs_path = os.path.join(self.outbase, "protA", "run_status.json")
@@ -614,7 +614,7 @@ class WatchIntegrationTests(unittest.TestCase):
         self.assertEqual(data["items"]["protA"]["status"], "done")
         self.assertEqual(data["items"]["protA"]["attempts"], 2)
         resume = glob.glob(
-            os.path.join(self.outbase, "protA", "protA", "*_md", ".resume", "*.cpt")
+            os.path.join(self.outbase, "protA", "*_md", ".resume", "*.cpt")
         )
         self.assertEqual(resume, [])
         rs = _load_json(os.path.join(self.outbase, "protA", "run_status.json"))

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shlex
 from typing import List, Optional
 
@@ -39,25 +40,55 @@ def _path_ref(value: str, mappings: dict) -> Optional[str]:
     return None
 
 
-def _shell_token(token: str, mappings: dict) -> str:
+def _system_ref(value: str, system: str) -> str:
+    """用 ``${SYSTEM}`` 替换体系名，同时避免误伤前缀相同的体系名。"""
+    if not system:
+        return value
+    pattern = r"(?<![0-9A-Za-z])%s(?![0-9A-Za-z])" % re.escape(system)
+    return re.sub(pattern, "${SYSTEM}", value)
+
+
+def _shell_token(token: str, mappings: dict, system: str = "") -> str:
     ref = _path_ref(token, mappings)
     if ref:
-        escaped = ref.replace("\\", "\\\\").replace('"', '\\"')
+        value = _system_ref(ref, system)
+    else:
+        value = str(token)
+        if system and (
+            value == system
+            or (not os.path.isabs(value) and os.sep not in value)
+        ):
+            value = _system_ref(value, system)
+    if ref or "${" in value:
+        escaped = value.replace("\\", "\\\\").replace('"', '\\"')
         return '"%s"' % escaped
-    return _q(token)
+    return _q(value)
 
 
-def _argv(argv: List[str], mappings: dict) -> str:
-    return " ".join(_shell_token(str(token), mappings) for token in argv)
+def _argv(argv: List[str], mappings: dict, system: str = "") -> str:
+    return " ".join(
+        _shell_token(str(token), mappings, system) for token in argv
+    )
 
 
-def _json_value(value, mappings: dict):
+def _json_value(value, mappings: dict, system: str = ""):
     if isinstance(value, str):
-        return _path_ref(value, mappings) or value
-    if isinstance(value, list):
-        return [_json_value(item, mappings) for item in value]
+        ref = _path_ref(value, mappings)
+        if ref:
+            return _system_ref(ref, system)
+        if system and (
+            value == system
+            or (not os.path.isabs(value) and os.sep not in value)
+        ):
+            return _system_ref(value, system)
+        return value
+    if isinstance(value, (list, tuple)):
+        return [_json_value(item, mappings, system) for item in value]
     if isinstance(value, dict):
-        return {key: _json_value(item, mappings) for key, item in value.items()}
+        return {
+            key: _json_value(item, mappings, system)
+            for key, item in value.items()
+        }
     return value
 
 
@@ -65,9 +96,9 @@ def _module_of(action: dict) -> str:
     return action.get("module") or action.get("module_file") or ""
 
 
-def _py_call(action: dict, mappings: dict) -> str:
+def _py_call(action: dict, mappings: dict, system: str = "") -> str:
     args = json.dumps(
-        _json_value(action["args"], mappings), ensure_ascii=False
+        _json_value(action["args"], mappings, system), ensure_ascii=False
     )
     line = '"$PY" -m mdkit.call %s %s --args %s --expand-env' % (
         _q(_module_of(action)),
@@ -76,7 +107,8 @@ def _py_call(action: dict, mappings: dict) -> str:
     )
     if action.get("kwargs"):
         kwargs = json.dumps(
-            _json_value(action["kwargs"], mappings), ensure_ascii=False
+            _json_value(action["kwargs"], mappings, system),
+            ensure_ascii=False,
         )
         line += " --kwargs %s" % _q(kwargs)
     return line
@@ -89,10 +121,10 @@ def _mdrun_tee(argv: List[str], cwd: str) -> Optional[str]:
     return None
 
 
-def _cmd_lines(action: dict, mappings: dict) -> List[str]:
+def _cmd_lines(action: dict, mappings: dict, system: str = "") -> List[str]:
     argv = action["argv"]
     prefix = "gmx " if action["kind"] == "gmx" else ""
-    command = prefix + _argv(argv, mappings)
+    command = prefix + _argv(argv, mappings, system)
     if action["kind"] == "gmx" and argv and argv[0] == "mdrun":
         command += " ${SLOT_ARGS}"
     if action.get("stdin"):
@@ -101,9 +133,12 @@ def _cmd_lines(action: dict, mappings: dict) -> List[str]:
     if tee:
         command = "%s 2>&1 | tee %s" % (
             command,
-            _shell_token(tee, mappings),
+            _shell_token(tee, mappings, system),
         )
-    return ['( cd %s && %s )' % (_shell_token(action["cwd"], mappings), command)]
+    return [
+        '( cd %s && %s )'
+        % (_shell_token(action["cwd"], mappings, system), command)
+    ]
 
 
 def _relative_ref(root_var: str, relative: str) -> str:
@@ -112,19 +147,24 @@ def _relative_ref(root_var: str, relative: str) -> str:
     return '"${%s}/%s"' % (root_var, escaped)
 
 
-def _commit_lines(step: dict) -> List[str]:
+def _commit_lines(step: dict, system: str = "") -> List[str]:
     lines = []
     for _logical, out in sorted(step.get("outputs", {}).items()):
         if out.get("in_place"):
             continue
-        src = _relative_ref("STAGE", out["rel"])
-        dst = _relative_ref("STEP_DIR", out["rel"])
+        rel = _system_ref(out["rel"], system)
+        src = _relative_ref("STAGE", rel)
+        dst = _relative_ref("STEP_DIR", rel)
         if out.get("optional"):
             lines.append("if [ -e %s ]; then mv -f %s %s; fi" % (src, src, dst))
         else:
             lines.append("mv -f %s %s" % (src, dst))
     if not lines:
-        return []
+        return [
+            'if [ "$SAFE" = "1" ]; then',
+            '  rm -rf -- "$STAGE"',
+            "fi",
+        ]
     return [
         'if [ "$SAFE" = "1" ]; then',
         "  # 提交输出（从 .stage 搬到步骤目录）",
@@ -159,8 +199,12 @@ def render_system_script(
         'SYSTEM_DIR="$WORK_DIR/$SYSTEM"',
         'SYSTEM_SLOT="${SYSTEM_SLOT:-%s}"' % _dq(slot_value),
         'SLOT_ARGS="${SLOT_ARGS:-%s}"' % _dq(system_rec.get("slot_args", "")),
-        'SAFE="${SAFE:-%d}"' % (1 if safe else 0),
-        "export WORK_DIR SYSTEM SYSTEM_DIR SYSTEM_SLOT SLOT_ARGS SAFE",
+    ]
+    if safe:
+        lines.append("SAFE=1")
+    lines += [
+        "export WORK_DIR SYSTEM SYSTEM_DIR SYSTEM_SLOT SLOT_ARGS%s"
+        % (" SAFE" if safe else ""),
         'export PYTHONPATH=%s${PYTHONPATH:+:$PYTHONPATH}' % _q(_repo_root()),
         'PY="${PY:-python3}"',
         "",
@@ -203,42 +247,46 @@ def render_system_script(
             % (label, step["step"], step.get("description", "")),
             "# ============================================================",
             'STEP_DIR="$SYSTEM_DIR"/%s' % _q(step_rel),
-            'if [ "$SAFE" = "1" ]; then',
-            '  STAGE="$STEP_DIR/.stage"',
-            '  mkdir -p "$STEP_DIR" "$STAGE"',
-            "else",
-            '  STAGE="$STEP_DIR"',
-            '  mkdir -p "$STEP_DIR"',
-            "fi",
-            "export STEP_DIR STAGE",
-            "",
         ]
+        if safe:
+            lines += [
+                'STAGE="$STEP_DIR/.stage"',
+                'mkdir -p "$STEP_DIR" "$STAGE"',
+                "export STEP_DIR STAGE",
+                "",
+            ]
+        else:
+            lines += [
+                'mkdir -p "$STEP_DIR"',
+                "export STEP_DIR",
+                "",
+            ]
         for note in step.get("notes", []):
             lines.append("# %s" % note)
         mappings = {
             "STEP_DIR": step["dir"],
-            "STAGE": (
-                os.path.join(step["dir"], step.get("stage_name") or ".stage")
-                if step.get("safe", safe)
-                else step["dir"]
-            ),
             "SYSTEM_DIR": system_dir,
             "WORK_DIR": work_dir,
         }
+        if safe:
+            mappings["STAGE"] = os.path.join(
+                step["dir"], step.get("stage_name") or ".stage"
+            )
         for action in actions:
             if action["kind"] == "py":
                 lines.append(
                     "# 纯 Python 处理: %s.%s"
                     % (_module_of(action), action["func"])
                 )
-                lines.append(_py_call(action, mappings))
+                lines.append(_py_call(action, mappings, name))
             else:
-                lines.extend(_cmd_lines(action, mappings))
+                lines.extend(_cmd_lines(action, mappings, name))
         lines.append("")
-        commit = _commit_lines(step)
-        if commit:
-            lines.extend(commit)
-            lines.append("")
+        if safe:
+            commit = _commit_lines(step, name)
+            if commit:
+                lines.extend(commit)
+                lines.append("")
 
     return "\n".join(lines).rstrip("\n") + "\n"
 

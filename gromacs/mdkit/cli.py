@@ -28,6 +28,7 @@ from mdkit.runner import (
     cmd_rollback as runner_cmd_rollback,
     cmd_skip as runner_cmd_skip,
     effective_params,
+    registry_root_dir,
     step_dir_for,
 )
 from mdkit.steps import load_steps
@@ -123,7 +124,9 @@ def _plan_data(args, log) -> dict:
     }
     for system in _selected(systems_cfg, args.system):
         registry = FileRegistry(
-            work_dir, system, conventions=conventions_with_dirs(workflow.dirs)
+            registry_root_dir(work_dir, system.name),
+            system,
+            conventions=conventions_with_dirs(workflow.dirs),
         )
         registry.preview_mode = True
         registry.register_system_sources(system)

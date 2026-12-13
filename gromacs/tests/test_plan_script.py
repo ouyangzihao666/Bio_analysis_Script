@@ -12,6 +12,7 @@ from contextlib import redirect_stdout
 from unittest.mock import patch
 
 from mdkit.cli import main
+from mdkit.planscript import _json_value
 
 from tests.helpers import TempWorkspace, make_fake_gmx, with_fake_path
 
@@ -55,7 +56,7 @@ class PlanScriptTests(unittest.TestCase):
         return code, out.getvalue()
 
     def test_script_has_sections_python_calls_and_commits(self):
-        code, script = self._plan("--script")
+        code, script = self._plan("--safe", "--script")
         self.assertEqual(code, 0)
         self.assertIn("# mdkit version:", script)
         self.assertIn("mkdir -p", script)
@@ -65,6 +66,14 @@ class PlanScriptTests(unittest.TestCase):
         self.assertIn("mv -f", script)
         self.assertIn("set -euo pipefail", script)
         self.assertIn("# 步骤 02_protein_prep", script)
+
+    def test_non_safe_script_has_no_transaction_blocks(self):
+        code, script = self._plan("--script")
+        self.assertEqual(code, 0)
+        self.assertNotIn("SAFE=", script)
+        self.assertNotIn(".stage", script)
+        self.assertNotIn("mv -f", script)
+        self.assertNotIn("提交输出", script)
 
     def test_script_includes_passthrough_extra_args(self):
         code, script = self._plan("--script")
@@ -84,18 +93,47 @@ class PlanScriptTests(unittest.TestCase):
             'SYSTEM_DIR="$WORK_DIR/$SYSTEM"',
             'SYSTEM_SLOT="${SYSTEM_SLOT:-',
             'SLOT_ARGS="${SLOT_ARGS:-',
-            'SAFE="${SAFE:-0}"',
             'STEP_DIR="$SYSTEM_DIR"/',
-            '"$STEP_DIR/',
+            '"${STEP_DIR}/',
             '" ${SLOT_ARGS}',
         ):
             self.assertIn(expected, script)
 
+    def test_commands_use_system_variable(self):
+        code, script = self._plan("--script")
+        self.assertEqual(code, 0)
+        self.assertIn("${SYSTEM}_processed.gro", script)
+        self.assertIn("${SYSTEM}_em", script)
+        self.assertNotIn("protA_processed.gro", script)
+        self.assertNotIn("protA_em", script)
+
+    def test_json_value_expands_tuples_and_system_name(self):
+        mapped = _json_value(
+            (
+                "/tmp/run/protA/04_ligand_prep/protA_GMX.itp",
+                [("POSRES", "/tmp/run/protA/04_ligand_prep/protA_posre.itp")],
+            ),
+            {
+                "STEP_DIR": "/tmp/run/protA/04_ligand_prep",
+                "SYSTEM_DIR": "/tmp/run/protA",
+                "WORK_DIR": "/tmp/run",
+            },
+            "protA",
+        )
+        self.assertEqual(
+            mapped,
+            [
+                "${STEP_DIR}/${SYSTEM}_GMX.itp",
+                [["POSRES", "${STEP_DIR}/${SYSTEM}_posre.itp"]],
+            ],
+        )
+
     def test_safe_script_defaults_to_stage(self):
         code, script = self._plan("--safe", "--script")
         self.assertEqual(code, 0)
-        self.assertIn('SAFE="${SAFE:-1}"', script)
+        self.assertIn("SAFE=1", script)
         self.assertIn('STAGE="$STEP_DIR/.stage"', script)
+        self.assertIn("mv -f", script)
 
     def test_virtual_gate_pauses_generated_script(self):
         workflow = self.ws.write(
@@ -190,6 +228,36 @@ class PlanScriptTests(unittest.TestCase):
             "05_ions/protA_solv_ions.gro",
             "05_ions/ions.mdp",
             "06_em/minim.mdp",
+            "06_em/protA_em.gro",
+            "06_em/protA_em.tpr",
+        ):
+            self.assertTrue(
+                os.path.isfile(os.path.join(run_dir, rel)), "缺少 %s" % rel
+            )
+        leftovers = [
+            d
+            for d, _dirs, _files in os.walk(run_dir)
+            if os.path.basename(d) == ".stage"
+        ]
+        self.assertEqual(leftovers, [])
+
+    def test_generated_safe_script_runs_end_to_end(self):
+        out_dir = os.path.join(self.ws.root, "safe-scripts")
+        code, _out = self._plan("--safe", "--script-dir", out_dir)
+        self.assertEqual(code, 0)
+        run = subprocess.run(
+            ["bash", os.path.join(out_dir, "protA.sh")],
+            cwd=REPO,
+            env=self.env,
+            capture_output=True,
+            text=True,
+            timeout=180,
+        )
+        self.assertEqual(run.returncode, 0, run.stderr[-1000:])
+        run_dir = os.path.join(self.ws.root, "result", "protA")
+        for rel in (
+            "02_protein_prep/protA_processed.gro",
+            "02_protein_prep/protA_topol.top",
             "06_em/protA_em.gro",
             "06_em/protA_em.tpr",
         ):

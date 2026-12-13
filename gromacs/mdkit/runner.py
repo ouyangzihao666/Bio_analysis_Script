@@ -186,7 +186,7 @@ class Runner:
 
     def _registry(self, system, data) -> FileRegistry:
         registry = FileRegistry(
-            self.work_dir,
+            registry_root_dir(self.work_dir, system.name),
             system,
             conventions=conventions_with_dirs(self.workflow.dirs),
         )
@@ -990,10 +990,23 @@ def _managed_step_dirs(run_dir: str, data: dict, system_name: str) -> dict:
         return {}
 
 
+def system_dir_for(run_dir: str, system_name: str) -> str:
+    """Return the system root without duplicating a per-system run directory."""
+    root = os.path.abspath(run_dir)
+    if os.path.basename(os.path.normpath(root)) == system_name:
+        return root
+    return os.path.join(root, system_name)
+
+
+def registry_root_dir(run_dir: str, system_name: str) -> str:
+    system_dir = system_dir_for(run_dir, system_name)
+    return os.path.dirname(system_dir)
+
+
 def step_dir_for(workflow, run_dir: str, system_name: str, spec) -> str:
     if spec.virtual:
         return None
-    system_dir = os.path.join(os.path.abspath(run_dir), system_name)
+    system_dir = system_dir_for(run_dir, system_name)
     if workflow.layout == "flat":
         base = system_dir
     else:
