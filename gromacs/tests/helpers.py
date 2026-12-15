@@ -69,8 +69,9 @@ elif sub == "solvate":
         open(val("-o"), "w").write(SYSTEM_GRO)
     top = val("-p")
     if top:
+        count = int(os.environ.get("FAKE_GMX_SOLVATE_SOL_COUNT", "1"))
         with open(top, "a") as fh:
-            fh.write("SOL 1\n")
+            fh.write("SOL %d\n" % count)
 elif sub == "insert-molecules":
     src_atoms, box = read_gro_text(val("-f"))
     unit_atoms, _unit_box = read_gro_text(val("-ci"))

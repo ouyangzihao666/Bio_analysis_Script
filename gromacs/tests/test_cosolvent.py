@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import glob
+import json
 import os
 import unittest
 from contextlib import redirect_stdout
@@ -14,6 +16,10 @@ from mdkit.config import load_systems, load_workflow
 from mdkit.runner import Runner
 from mdkit.exceptions import StepError
 from mdkit.steps.cosolvent import (
+    calibrate_cosolvent,
+    composition_metric,
+    concentration_to_count,
+    molecule_volume_nm3,
     resolve_cosolvent_count,
     write_cosolvent_report,
 )
@@ -68,6 +74,11 @@ class CosolventTests(unittest.TestCase):
 
     def test_volume_and_count_formulas(self):
         self.assertAlmostEqual(
+            molecule_volume_nm3(90.12, 1.0053),
+            0.14885882894,
+            places=10,
+        )
+        self.assertAlmostEqual(
             gro.box_volume_nm3("9 9 9 0 0 0 0 0 0"), 729.0
         )
         self.assertAlmostEqual(
@@ -89,6 +100,30 @@ class CosolventTests(unittest.TestCase):
             729.0,
         )
         self.assertIn(fraction["nmol"], (1958, 1959))
+
+    def test_all_concentration_units_round_trip(self):
+        cases = {
+            "mol/L": 1.2,
+            "g/L": 100.0,
+            "v/v%": 10.0,
+            "w/v%": 10.0,
+            "v/w%": 10.0,
+            "w/w%": 10.0,
+        }
+        mw = 90.12
+        v_mol = molecule_volume_nm3(mw, 1.0053)
+        solvent_mass_g = 3.0e-19
+        for unit, value in cases.items():
+            with self.subTest(unit=unit):
+                count = concentration_to_count(
+                    unit, value, 300.0, solvent_mass_g, mw, v_mol
+                )
+                actual = composition_metric(
+                    unit, count, 300.0, solvent_mass_g, mw, v_mol
+                )
+                self.assertAlmostEqual(
+                    actual, value, delta=max(0.5, value * 0.005)
+                )
 
     def test_topology_is_copied_and_duplicate_atomtypes_are_removed(self):
         fme = self.ws.write(
@@ -167,12 +202,240 @@ class CosolventTests(unittest.TestCase):
         solv_text = open(solv, encoding="utf-8").read()
         self.assertIn("BDO          3", solv_text)
         self.assertIn("SOL 1", solv_text)
+        solvate_report = os.path.join(
+            run_dir, "05_solvate", "protA_solvate.json"
+        )
+        with open(solvate_report, encoding="utf-8") as fh:
+            composition = json.load(fh)
+        self.assertEqual(composition["bdo_molecules"], 3)
+        self.assertEqual(composition["sol_molecules"], 1)
 
         out = StringIO()
         with patch.dict(os.environ, self.env), redirect_stdout(out):
             main(["plan", "-w", workflow, "-s", systems, "--system", "protA"])
         self.assertIn("gmx insert-molecules", out.getvalue())
         self.assertIn("-nmol 3", out.getvalue())
+
+    def test_solvent_fraction_plan_uses_downstream_solvate_water_box(self):
+        custom_water = self.ws.write("custom-water.gro", "")
+        workflow = self.ws.write(
+            "workflow_solvent_fraction.yaml",
+            "name: cosolvent-solvent-fraction\n"
+            "failure_policy: continue\nlayout: per_step\n"
+            "mdp_dir: %s\n"
+            "steps:\n"
+            "  - step: env_check\n"
+            "  - step: protein_prep\n"
+            "  - step: box\n"
+            "  - step: cosolvent\n"
+            "    params:\n"
+            "      itp: BDO.itp\n"
+            "      gro: BDO.gro\n"
+            "      name: BDO\n"
+            "      concentration: 10\n"
+            '      unit: "v/v%%"\n'
+            "      density: 1.0053\n"
+            "      mw: 90.12\n"
+            "  - step: solvate\n"
+            "    params:\n"
+            "      solvent: custom-water.gro\n" % MDP_DIR,
+        )
+        systems = self.ws.systems_yaml(
+            "  - name: protA\n"
+            "    protein:\n"
+            "      file: inputs/protein_A.pdb\n"
+            "    ligands: []\n"
+        )
+        out = StringIO()
+        with patch.dict(os.environ, self.env), redirect_stdout(out):
+            code = main(
+                [
+                    "plan",
+                    "-w",
+                    workflow,
+                    "-s",
+                    systems,
+                    "--system",
+                    "protA",
+                    "--json",
+                ]
+            )
+        self.assertEqual(code, 0)
+        data = json.loads(out.getvalue())
+        cosolvent = next(
+            step
+            for step in data["systems"][0]["steps"]
+            if step["step"] == "cosolvent"
+        )
+        command = "\n".join(cosolvent["commands"])
+        self.assertIn("calibrate_cosolvent", command)
+        self.assertIn(custom_water, command)
+
+    def test_box_volume_fraction_basis_keeps_legacy_direct_command(self):
+        workflow = self.ws.write(
+            "workflow_box_fraction.yaml",
+            "name: cosolvent-box-fraction\n"
+            "failure_policy: continue\nlayout: per_step\n"
+            "mdp_dir: %s\n"
+            "steps:\n"
+            "  - step: env_check\n"
+            "  - step: protein_prep\n"
+            "  - step: box\n"
+            "  - step: cosolvent\n"
+            "    params:\n"
+            "      itp: BDO.itp\n"
+            "      gro: BDO.gro\n"
+            "      name: BDO\n"
+            "      volume_fraction: 0.1\n"
+            "      volume_fraction_basis: box\n"
+            "      density: 1.0053\n"
+            "      mw: 90.12\n"
+            "  - step: solvate\n" % MDP_DIR,
+        )
+        systems = self.ws.systems_yaml(
+            "  - name: protA\n"
+            "    protein:\n"
+            "      file: inputs/protein_A.pdb\n"
+            "    ligands: []\n"
+        )
+        self.ws.write(
+            "result/protA/03_box/protA_waterbox.gro",
+            _gro(8, "PROT").replace(
+                "   3.000   3.000   3.000",
+                "   9.000   9.000   9.000",
+            ),
+        )
+        self.ws.write(
+            "result/protA/02_protein_prep/protA_topol.top",
+            "[ molecules ]\nProtein 1\n",
+        )
+        out = StringIO()
+        with patch.dict(os.environ, self.env), redirect_stdout(out):
+            code = main(
+                ["plan", "-w", workflow, "-s", systems, "--system", "protA"]
+            )
+        self.assertEqual(code, 0)
+        self.assertIn("gmx insert-molecules", out.getvalue())
+        self.assertNotIn("calibrate_cosolvent", out.getvalue())
+
+    def test_repeated_cosolvent_steps_chain_two_components(self):
+        dms_itp = self.ws.write(
+            "DMS.itp",
+            BDO_ITP.replace("BDO", "DMS"),
+        )
+        dms_gro = self.ws.write(
+            "DMS.gro",
+            BDO_GRO.replace("BDO", "DMS"),
+        )
+        workflow = self.ws.write(
+            "workflow_two_cosolvents.yaml",
+            "name: two-cosolvents\nfailure_policy: continue\n"
+            "layout: per_step\nmdp_dir: %s\n"
+            "steps:\n"
+            "  - step: env_check\n"
+            "  - step: protein_prep\n"
+            "  - step: box\n"
+            "  - step: cosolvent\n"
+            "    params:\n"
+            "      itp: BDO.itp\n"
+            "      gro: BDO.gro\n"
+            "      name: BDO\n"
+            "      nmol: 3\n"
+            "      density: 1.0053\n"
+            "      mw: 90.12\n"
+            "  - step: cosolvent\n"
+            "    params:\n"
+            "      itp: DMS.itp\n"
+            "      gro: DMS.gro\n"
+            "      name: DMS\n"
+            "      nmol: 2\n"
+            "      density: 1.1\n"
+            "      mw: 78.13\n"
+            "  - step: solvate\n" % MDP_DIR,
+        )
+        systems = self.ws.systems_yaml(
+            "  - name: protA\n"
+            "    protein:\n"
+            "      file: inputs/protein_A.pdb\n"
+            "    ligands: []\n"
+        )
+        with patch.dict(os.environ, self.env):
+            cfg = load_workflow(workflow)
+            systems_cfg = load_systems(systems)
+            runner = Runner(
+                cfg, systems_cfg, systems_cfg.resolve_work_dir(), log=None
+            )
+            self.assertEqual(runner.run(), 0)
+        run_dir = os.path.join(self.ws.root, "result", "protA")
+        mixed = os.path.join(run_dir, "05_cosolvent", "protA_mixed.top")
+        with open(mixed, encoding="utf-8") as fh:
+            text = fh.read()
+        self.assertIn("BDO          3", text)
+        self.assertIn("DMS          2", text)
+        with open(
+            os.path.join(run_dir, "06_solvate", "protA_solvate.json"),
+            encoding="utf-8",
+        ) as fh:
+            report = json.load(fh)
+        self.assertEqual(report["solvent_components"]["BDO"]["molecules"], 3)
+        self.assertEqual(report["solvent_components"]["DMS"]["molecules"], 2)
+
+    def test_solvent_fraction_calibration_and_temp_cleanup(self):
+        top = self.ws.write(
+            "source.top",
+            '[ defaults ]\n1 2 yes 0.5 0.5\n'
+            "#include \"forcefield.itp\"\n"
+            "[ molecules ]\nProtein 1\n",
+        )
+        box = self.ws.write("box-9nm.gro", _gro(8, "PROT").replace(
+            "   3.000   3.000   3.000", "   9.000   9.000   9.000"
+        ))
+        mixed = os.path.join(self.ws.root, "mixed.gro")
+        mixed_top = os.path.join(self.ws.root, "mixed.top")
+        final_itp = os.path.join(self.ws.root, "BDO_clean.itp")
+        report = os.path.join(self.ws.root, "cosolvent.json")
+        step_dir = os.path.join(self.ws.root, "cosolvent-step")
+        os.makedirs(step_dir)
+        env = dict(self.env)
+        env["FAKE_GMX_SOLVATE_SOL_COUNT"] = "1000"
+        with patch.dict(os.environ, env):
+            result = calibrate_cosolvent(
+                box,
+                top,
+                self.itp,
+                self.unit_gro,
+                mixed,
+                mixed_top,
+                final_itp,
+                final_itp,
+                report,
+                step_dir,
+                None,
+                "BDO",
+                10.0,
+                "v/v%",
+                1.0053,
+                90.12,
+                0.997047,
+                18.01528,
+                "spc216.gro",
+                1,
+                300,
+                0.0,
+                0.0,
+                [],
+                0.01,
+            )
+        self.assertEqual(result["volume_fraction_basis"], "solvent")
+        self.assertEqual(result["water_only_sol_molecules"], 1000)
+        self.assertGreater(result["final_bdo_molecules"], 0)
+        self.assertAlmostEqual(
+            result["nominal_volume_fraction"], 0.1, delta=0.01
+        )
+        self.assertEqual(
+            glob.glob(os.path.join(step_dir, ".cosolvent_calibration_*")),
+            [],
+        )
 
     def test_partial_insertion_fails(self):
         box = self.ws.write("box.gro", _gro(2, "PROT"))

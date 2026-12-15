@@ -148,14 +148,23 @@ mdkit ctl exec stop -q ./batch/queue.json
 ```yaml
 - step: em
   params:
-    grompp_args: "-r ../../09_ions/{system}_solv_ions.gro"
+    grompp_args: "-r {SYSTEM_DIR}/09_ions/{SYSTEM}_solv_ions.gro"
 ```
 
-这里的 `{system}` 会替换为体系名；`{cwd}`、`{step_dir}`、`{run_dir}` 也可用。
-相对路径从该步的 `.stage` 目录解析；`mdkit run` 会展开通配符，匹配多个文件或
-运行时匹配零个文件都会直接报错。生成 `plan` 脚本时优先使用 `{system}` 和精确
-文件名，避免 shell 引号影响通配。需要把参数传给 `gmx mdrun` 时继续使用
-`extra_args`。
+`grompp_args` 支持以下变量，名称与生成脚本中的 shell 变量一致：
+
+| YAML 写法 | 脚本变量 | 含义 |
+|---|---|---|
+| `{SYSTEM}` | `${SYSTEM}` | 当前体系名 |
+| `{WORK_DIR}` | `${WORK_DIR}` | 工作目录基址 |
+| `{SYSTEM_DIR}` | `${SYSTEM_DIR}` | 单体系运行根目录 |
+| `{STEP_DIR}` | `${STEP_DIR}` | 当前步骤目录 |
+
+同一步骤目录内的文件直接写文件名。相对路径从 `grompp` 实际执行目录解析，默认是
+步骤目录，`--safe` 模式是 `.stage` 目录。`mdkit run` 会展开通配符，匹配多个文件或
+运行时匹配零个文件都会直接报错。生成 `plan` 脚本时会将这些变量还原为对应的
+shell 变量，并优先使用精确文件名，避免 shell 引号影响通配。需要把参数传给
+`gmx mdrun` 时继续使用 `extra_args`。
 
 干预语义：对正在运行的体系，`ctl retry` 默认由 watch 发 SIGTERM 优雅中断（mdrun 写
 checkpoint），应用干预后以 `-cpi` **从中断点续跑**；`ctl retry --force`（或 `ctl force`）
@@ -184,23 +193,84 @@ checkpoint），应用干预后以 `-cpi` **从中断点续跑**；`ctl retry --
     itp: inputs/BDO_GMX.itp
     gro: inputs/BDO_GMX.gro
     name: BDO
-    volume_fraction: 0.20
+    concentration: 10
+    unit: "v/v%"
     density: 1.0053
     mw: 90.12
+    fraction_tolerance: 0.001
     seed: 1
+- step: solvate
+  params:
+    solvent: spc216.gro
+```
+
+数量接口使用 `concentration + unit`，优先级为 `nmol` > `concentration`。
+`nmol` 直接指定分子数；其他单位按蛋白外部溶剂相计算：
+
+| `unit` | 含义 |
+|---|---|
+| `mol/L` | 每升溶剂中的摩尔数 |
+| `g/L` | 每升溶剂中的质量 |
+| `v/v%` | 组分液体体积 / 总溶剂体积 |
+| `w/v%` | 组分质量 / 总溶剂体积（g/100 mL） |
+| `v/w%` | 组分液体体积 / 总溶剂质量（mL/100 g） |
+| `w/w%` | 组分质量 / 总溶剂质量 |
+
+`density` 和 `mw` 用于分子体积与质量换算。百分比单位要求 `0 < concentration < 100`。
+旧工作流中的 `molarity` 自动映射为 `unit: mol/L`，`volume_fraction: 0.1`
+自动映射为 `concentration: 10, unit: "v/v%"`。`volume_fraction_basis: box`
+仍可用于复现历史总盒体积算法。
+
+多共溶剂组分通过连续多个 `cosolvent` 步骤表示，后一个步骤自动读取前一个步骤的
+`mixed_gro/mixed_top` 和累计溶剂组成：
+
+```yaml
+- step: cosolvent
+  params:
+    itp: inputs/BDO_GMX.itp
+    gro: inputs/BDO_GMX.gro
+    name: BDO
+    concentration: 10
+    unit: "v/v%"
+    density: 1.0053
+    mw: 90.12
+- step: cosolvent
+  params:
+    itp: inputs/DMSO_GMX.itp
+    gro: inputs/DMSO_GMX.gro
+    name: DMSO
+    concentration: 5
+    unit: "v/v%"
+    density: 1.1004
+    mw: 78.13
 - step: solvate
 ```
 
-三种数量模式优先级为 `nmol` > `molarity` > `volume_fraction`。盒子体积从 `box_gro`
-的盒子向量解析；`solvate` 检测到工作流上游存在 `cosolvent` 时自动读取
-`mixed_gro/mixed_top`，否则继续读取普通 `box_gro`。拓扑会复制输入 top、去重 atomtype、
-幂等插入共溶剂 ITP，并在 `[ molecules ]` 末尾追加分子数。输入 top 不会被修改。
+每个组分都需要提供自己的 `density` 和 `mw`，后续步骤用它们恢复累计溶剂体积和质量。
+共溶剂分子名在同一工作流内必须唯一。
+
+按溶剂相计算的体积分数关系为：
+
+```text
+v_i = MW_i / (density_i * N_A) * 1e21   # nm^3
+volume_fraction_BDO = N_BDO*v_BDO / (N_BDO*v_BDO + N_SOL*v_SOL)
+```
+
+`cosolvent` 会在当前步骤目录创建临时校准目录，使用下游 `solvate` 步骤配置的
+`params.solvent` 水盒（默认 `spc216.gro`）先做纯水预填，再执行最多三轮共溶剂/补水
+预演。默认允许 `fraction_tolerance: 0.001`，即体积分数误差不超过 0.1 个百分点。
+临时目录无论成功失败都会自动删除。
+
+`solvate` 检测到工作流上游存在 `cosolvent` 时自动读取 `mixed_gro/mixed_top`，否则
+继续读取普通 `box_gro`。共溶剂工作流会额外生成 `<system>_solvate.json`，从最终
+`[ molecules ]` 记录实际 BDO/SOL 数、溶剂相体积分数和摩尔浓度。拓扑会复制输入 top、
+去重 atomtype、幂等插入共溶剂 ITP，并在 `[ molecules ]` 末尾追加分子数。输入 top
+不会被修改。
 
 计算关系：
 
 ```text
-N = round(0.6022 * molarity * V_nm3)
-molarity = 1000 * volume_fraction * density / mw
+N = f(concentration, unit, V_solvent, M_solvent, MW, v_component)
 ```
 
 watch 退出码：`0` 全部完成；`2` 存在 repair-timeout/失败（`--repair-timeout` 默认 30min，

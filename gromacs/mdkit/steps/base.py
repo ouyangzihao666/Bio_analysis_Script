@@ -301,6 +301,22 @@ class StepContext:
         self.command_results: list = []
 
     # -- files -----------------------------------------------------------
+    @property
+    def work_dir(self) -> str:
+        """工作目录基址，与生成脚本中的 ``WORK_DIR`` 同义。"""
+        root = os.path.abspath(self.run_dir)
+        if os.path.basename(os.path.normpath(root)) == self.system.name:
+            return os.path.dirname(root)
+        return root
+
+    @property
+    def system_dir(self) -> str:
+        """单体系运行根目录，与生成脚本中的 ``SYSTEM_DIR`` 同义。"""
+        root = os.path.abspath(self.run_dir)
+        if os.path.basename(os.path.normpath(root)) == self.system.name:
+            return root
+        return os.path.join(root, self.system.name)
+
     def path(self, rel: str) -> str:
         return os.path.join(self.cwd, rel)
 

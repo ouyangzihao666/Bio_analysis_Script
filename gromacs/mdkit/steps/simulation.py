@@ -78,9 +78,9 @@ class _SimulationStep(Step):
     def _grompp_extra_args(self, ctx) -> list:
         """Parse grompp-only args, resolving templates and path globs.
 
-        ``{system}`` and directory placeholders keep workflows portable across
-        batch systems.  Relative paths are interpreted from the stage cwd,
-        matching the eventual grompp process.
+        Path placeholders use the same names as generated shell variables:
+        ``{SYSTEM}``, ``{WORK_DIR}``, ``{SYSTEM_DIR}`` and ``{STEP_DIR}``.
+        Relative paths are interpreted from the grompp process cwd.
         """
         raw = ctx.params.get("grompp_args") or ""
         if not raw:
@@ -91,10 +91,12 @@ class _SimulationStep(Step):
             raise StepError("步骤 %s 的 grompp_args 无法解析: %s" % (self.name, exc))
 
         replacements = {
+            "{SYSTEM}": ctx.system.name,
+            "{WORK_DIR}": ctx.work_dir,
+            "{SYSTEM_DIR}": ctx.system_dir,
+            "{STEP_DIR}": ctx.step_dir,
+            # 旧工作流兼容；新工作流统一使用上面的脚本同名变量。
             "{system}": ctx.system.name,
-            "{run_dir}": ctx.run_dir,
-            "{step_dir}": ctx.step_dir,
-            "{cwd}": ctx.cwd,
         }
         resolved = []
         for token in tokens:
@@ -149,7 +151,7 @@ class _SimulationStep(Step):
 
 class EmStep(_SimulationStep):
     name = "em"
-    version = "26.1213.1"
+    version = "26.1213.2"
     description = "能量最小化"
     inputs = ["ions_gro", "ions_top"]
     chain_inputs = {"em_gro": "ions_gro"}
@@ -184,7 +186,7 @@ class EmStep(_SimulationStep):
 
 class NvtStep(_SimulationStep):
     name = "nvt"
-    version = "26.1213.1"
+    version = "26.1213.2"
     description = "NVT 平衡"
     inputs = ["em_gro", "ions_top"]
     chain_inputs = {"nvt_gro": "em_gro"}
@@ -223,7 +225,7 @@ class NvtStep(_SimulationStep):
 
 class NptStep(_SimulationStep):
     name = "npt"
-    version = "26.1213.1"
+    version = "26.1213.2"
     description = "NPT 平衡"
     inputs = ["nvt_gro", "nvt_cpt", "ions_top"]
     chain_inputs = {"npt_gro": "nvt_gro", "npt_cpt": "nvt_cpt"}
@@ -265,7 +267,7 @@ class NptStep(_SimulationStep):
 
 class MdStep(_SimulationStep):
     name = "md"
-    version = "26.1213.1"
+    version = "26.1213.2"
     description = "生产 MD 模拟"
     supports_resume = True
     inputs = ["npt_gro", "npt_cpt", "ions_top"]

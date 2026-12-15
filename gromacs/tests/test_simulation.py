@@ -88,6 +88,28 @@ class SimulationGromppArgsTests(unittest.TestCase):
 
         self.assertEqual(grompp[1][grompp[1].index("-r") + 1], self.ions_gro)
 
+    def test_grompp_args_use_script_variable_names(self):
+        step = EmStep()
+        params = step.validate_params({
+            "mdp": "minim",
+            "grompp_args": (
+                "-r {SYSTEM_DIR}/05_ions/{SYSTEM}_solv_ions.gro "
+                "-c {STEP_DIR}/protA_em.gro "
+                "-po {WORK_DIR}/em_pull.xvg"
+            ),
+        })
+        grompp, _mdrun = step.build_commands(self._ctx(step, params))
+
+        self.assertEqual(grompp[1][grompp[1].index("-r") + 1], self.ions_gro)
+        self.assertEqual(
+            grompp[1][grompp[1].index("-c") + 1],
+            os.path.join(self.em_dir, "protA_em.gro"),
+        )
+        self.assertEqual(
+            grompp[1][grompp[1].index("-po") + 1],
+            os.path.join(self.ws.root, "run", "em_pull.xvg"),
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1,5 +1,31 @@
 # mdkit 更新日志
 
+## 26.1213.4 - 2026-12-13
+
+- `cosolvent` 新增 `concentration` 与 `unit`，支持 `mol/L`、`g/L`、`v/v%`、`w/v%`、`v/w%`、`w/w%`。
+- 旧 `molarity`、`volume_fraction` 自动映射到新接口；`volume_fraction_basis: box` 保留历史算法。
+- 支持连续多个 `cosolvent` 步骤，后一步自动串联前一步的结构、拓扑和累计溶剂组成。
+- `solvate` 组成报告支持多个共溶剂组分，并记录各组分分子数、质量、体积和累计体积分数。
+- cosolvent 与 solvate 步骤版本更新为 `26.1213.4`。
+
+## 26.1213.3 - 2026-12-13
+
+- `cosolvent` 的默认 `volume_fraction` 改为按蛋白外部溶剂相计算，排除 solute 占位带来的偏差。
+- `molarity` 同样使用纯水预填校准得到的溶剂体积。
+- 校准在当前 `cosolvent` 步骤目录内执行，使用下游 `solvate.params.solvent` 水盒，结束后自动删除临时目录。
+- 新增可选参数 `volume_fraction_basis`、`water_density`、`water_mw` 和 `fraction_tolerance`，默认容限为 `0.001`。
+- `volume_fraction_basis: box` 可复现旧的总盒体积分数行为。
+- `solvate` 新增共溶剂组成报告 `<system>_solvate.json`，记录实际 BDO/SOL 分子数和溶剂相体积分数。
+- cosolvent 与 solvate 步骤版本更新为 `26.1213.3`。
+
+## 26.1213.2 - 2026-12-13
+
+- `grompp_args` 路径变量统一为脚本同名形式：`{SYSTEM}`、`{WORK_DIR}`、`{SYSTEM_DIR}`、`{STEP_DIR}`。
+- 普通运行与批量单体系运行采用一致的 `WORK_DIR`、`SYSTEM_DIR` 解析规则。
+- 生成脚本会将工作流变量还原为 `${WORK_DIR}`、`${SYSTEM_DIR}`、`${STEP_DIR}`。
+- `{run_dir}`、`{cwd}` 不再作为工作流路径变量；同一步骤目录中的文件直接写文件名。
+- em/nvt/npt/md 步骤版本更新为 `26.1213.2`。
+
 ## 26.1213.1 - 2026-12-13
 
 - 修复批量/队列单体系运行目录重复嵌套 SYSTEM 的问题。

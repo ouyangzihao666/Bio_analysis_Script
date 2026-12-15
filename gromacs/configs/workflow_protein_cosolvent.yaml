@@ -29,9 +29,11 @@ steps:
       itp: inputs/BDO_GMX.itp
       gro: inputs/BDO_GMX.gro
       name: BDO
-      volume_fraction: 0.1
+      concentration: 10
+      unit: "v/v%"
       density: 1.0053
       mw: 90.12
+      fraction_tolerance: 0.001
       seed: 1
       tries: 300
       radius: 0.0

@@ -36,7 +36,10 @@ class PlanScriptTests(unittest.TestCase):
             '  - step: box\n    extra_args: "-nb cpu"\n'
             "  - step: solvate\n"
             "  - step: ions\n    params:\n      positive_ion: NA\n"
-            "      negative_ion: CL\n  - step: em\n" % MDP_DIR,
+            "      negative_ion: CL\n"
+            "  - step: em\n    params:\n"
+            '      grompp_args: "-r {SYSTEM_DIR}/05_ions/'
+            '{SYSTEM}_solv_ions.gro"\n' % MDP_DIR,
         )
         self.systems = self.ws.systems_yaml(
             "  - name: protA\n    protein:\n      file: inputs/protein_A.pdb\n"
@@ -104,6 +107,10 @@ class PlanScriptTests(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertIn("${SYSTEM}_processed.gro", script)
         self.assertIn("${SYSTEM}_em", script)
+        self.assertIn(
+            '"${SYSTEM_DIR}/05_ions/${SYSTEM}_solv_ions.gro"',
+            script,
+        )
         self.assertNotIn("protA_processed.gro", script)
         self.assertNotIn("protA_em", script)
 
